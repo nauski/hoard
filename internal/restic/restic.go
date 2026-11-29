@@ -233,6 +233,7 @@ type Progress struct {
 	TotalBytes       uint64   `json:"total_bytes"`
 	SecondsElapsed   int      `json:"seconds_elapsed"`
 	SecondsRemaining int      `json:"seconds_remaining"` // restic's ETA
+	ErrorCount       int      `json:"error_count"`       // files restic could not read so far
 	CurrentFiles     []string `json:"current_files"`
 }
 

@@ -19,6 +19,10 @@ type JobResult struct {
 	Message   string    `json:"message"`
 	Output    string    `json:"output,omitempty"`
 	Target    string    `json:"target,omitempty"` // offsite storage id; "" for hot/server jobs
+	// BytesAdded is the data this run added to its storage, when known: set
+	// by the mirror (growth of the storage) and by a server backup (restic's
+	// data added). Nil when not known.
+	BytesAdded *uint64 `json:"bytes_added,omitempty"`
 }
 
 // JobKey is the LastByJob key: job, or job@target for a per-storage job.

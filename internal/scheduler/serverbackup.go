@@ -171,7 +171,7 @@ func (s *Scheduler) runServerBackup(ctx context.Context, name string) {
 		if !ok {
 			continue
 		}
-		s.phaseJob(job)
+		s.phaseJobAt(job, o.Label)
 		s.job.mu.Lock()
 		s.job.view.Unit = "files"
 		s.job.mu.Unlock()
@@ -237,7 +237,10 @@ func (s *Scheduler) serverBackupTo(ctx context.Context, set config.ServerFolders
 	}
 
 	hooks := restic.BackupHooks{
-		OnProgress: func(p restic.Progress) { s.jobProgress(p.PercentDone*100, p.FilesDone, p.TotalFiles) },
+		OnProgress: func(p restic.Progress) {
+			s.jobProgress(p.PercentDone*100, p.FilesDone, p.TotalFiles)
+			s.jobFiles(p.BytesDone, p.TotalBytes, p.ErrorCount, p.CurrentFiles)
+		},
 		OnActivity: func(action, item string) {
 			if action != "unchanged" { // millions of unchanged files would drown the tail
 				s.jobLine(action + "  " + item)
@@ -278,6 +281,8 @@ func (s *Scheduler) serverBackupTo(ctx context.Context, set config.ServerFolders
 		}
 	} else {
 		res.EndedAt, res.Output, res.OK = time.Now(), out, true
+		added := r.DataAddedPacked
+		res.BytesAdded = &added
 		res.Message = "backed up to " + o.Label + " · " + humanBytes(r.DataAddedPacked) + " added"
 		if r.WarningCount > 0 { // restic exit code 3: a warning, not a failure
 			res.Message += fmt.Sprintf(" · warning: %d files could not be read", r.WarningCount)

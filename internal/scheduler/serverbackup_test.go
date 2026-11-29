@@ -952,3 +952,13 @@ func TestQueueListsDueSetsOnceInOrder(t *testing.T) {
 		t.Fatalf("waiting = %+v", w)
 	}
 }
+
+func TestServerBackupRecordsTheAmountAdded(t *testing.T) {
+	s, _ := folderSched(t, "a")
+	addSet(t, s, "nas", 3, "a")
+	s.ServerBackup(context.Background(), "nas")
+	r := s.store.Snapshot().LastByJob["server-backup:nas@a"]
+	if !r.OK || r.BytesAdded == nil || *r.BytesAdded == 0 {
+		t.Fatalf("result = %+v, want an amount above zero", r)
+	}
+}

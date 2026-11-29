@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -223,5 +224,45 @@ func TestServerJobCopiesTail(t *testing.T) {
 	s.jobLine("second")
 	if len(v.Tail) != 1 || v.Tail[0] != "first" {
 		t.Fatalf("expected snapshot unaffected by later append, got %v", v.Tail)
+	}
+}
+
+func TestLiveViewCarriesTargetAndFiles(t *testing.T) {
+	s, _ := fakeRestic(t, "a")
+	s.beginJob("server-backup:nas", func() {})
+	s.phaseJobAt("server-backup:nas", "Alpha")
+	s.jobFiles(10, 40, 2, []string{"/a/b"})
+	v := s.ServerJob()
+	if v == nil || v.Target != "Alpha" || v.BytesDone != 10 || v.BytesTotal != 40 || v.Errors != 2 || !slices.Equal(v.Current, []string{"/a/b"}) {
+		t.Fatalf("view = %+v", v)
+	}
+	s.phaseJob("prune")
+	if v := s.ServerJob(); v.Target != "" || v.BytesDone != 0 || v.Current != nil {
+		t.Fatalf("a new phase kept the old fields: %+v", v)
+	}
+	s.endJob()
+}
+
+func TestMirrorNamesItsStorageAndRecordsTheAmount(t *testing.T) {
+	s := newMirrorScheduler(t)
+	done := make(chan struct{})
+	go func() { defer close(done); s.Mirror(context.Background()) }()
+	pollUntil(t, 10*time.Second, 2*time.Millisecond, func() bool {
+		v := s.ServerJob()
+		return v != nil && v.Target == "Alpha"
+	})
+	select {
+	case <-done:
+	case <-time.After(60 * time.Second):
+		t.Fatal("mirror did not finish")
+	}
+	r := s.store.Snapshot().LastByJob["mirror@a"]
+	if !r.OK || r.BytesAdded == nil || *r.BytesAdded == 0 {
+		t.Fatalf("first mirror = %+v, want an amount above zero", r)
+	}
+	s.Mirror(context.Background())
+	r = s.store.Snapshot().LastByJob["mirror@a"]
+	if !r.OK || r.BytesAdded == nil || *r.BytesAdded != 0 {
+		t.Fatalf("second mirror = %+v, want 0 added", r)
 	}
 }

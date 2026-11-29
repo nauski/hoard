@@ -56,8 +56,17 @@ type ServerJobView struct {
 	PacksTotal int       `json:"packs_total"`
 	// Unit names what PacksDone/PacksTotal count; empty means packs (mirror,
 	// check). A server backup counts files.
-	Unit string   `json:"unit,omitempty"`
-	Tail []string `json:"tail"`
+	Unit string `json:"unit,omitempty"`
+	// Target is the label of the storage the job works on now (mirror, check,
+	// prune, server backup); empty when it has none.
+	Target string `json:"target,omitempty"`
+	// A server backup also reports the bytes read of the total, the files it
+	// could not read so far and the files it is reading now.
+	BytesDone  uint64   `json:"bytes_done,omitempty"`
+	BytesTotal uint64   `json:"bytes_total,omitempty"`
+	Errors     int      `json:"errors,omitempty"`
+	Current    []string `json:"current,omitempty"`
+	Tail       []string `json:"tail"`
 }
 
 // liveJob holds the mutable state behind ServerJob/CancelServerJob. It has
@@ -83,10 +92,23 @@ func (s *Scheduler) beginJob(name string, cancel context.CancelFunc) {
 
 // phaseJob switches the live view to a new phase of the same job (e.g.
 // mirror -> prune) without touching the stored cancel func.
-func (s *Scheduler) phaseJob(name string) {
+func (s *Scheduler) phaseJob(name string) { s.phaseJobAt(name, "") }
+
+// phaseJobAt is phaseJob for a phase that works on one storage, named by its
+// label for the dashboard.
+func (s *Scheduler) phaseJobAt(name, target string) {
 	s.job.mu.Lock()
 	defer s.job.mu.Unlock()
-	s.job.view = ServerJobView{Name: name, StartedAt: time.Now(), Percent: -1}
+	s.job.view = ServerJobView{Name: name, Target: target, StartedAt: time.Now(), Percent: -1}
+}
+
+// jobFiles records a server backup's bytes read, the files it could not read
+// and the files it is reading now.
+func (s *Scheduler) jobFiles(done, total uint64, unreadable int, current []string) {
+	s.job.mu.Lock()
+	defer s.job.mu.Unlock()
+	s.job.view.BytesDone, s.job.view.BytesTotal, s.job.view.Errors = done, total, unreadable
+	s.job.view.Current = append([]string(nil), current...)
 }
 
 // jobProgress is a restic.StreamHooks.OnProgress callback that updates the
@@ -129,6 +151,7 @@ func (s *Scheduler) ServerJob() *ServerJobView {
 	}
 	v := s.job.view
 	v.Tail = append([]string(nil), s.job.view.Tail...)
+	v.Current = append([]string(nil), s.job.view.Current...)
 	return &v
 }
 
@@ -292,7 +315,7 @@ func (s *Scheduler) Mirror(ctx context.Context) {
 	hooks := restic.StreamHooks{OnProgress: s.jobProgress, OnActivity: s.jobLine}
 	clash := map[string]bool{} // hot hosts named like a folder set, alerted once per run
 	for _, o := range cfg.Offsite {
-		s.phaseJob("mirror")
+		s.phaseJobAt("mirror", o.Label)
 		if !s.mirrorTo(jctx, ctx, keys, o, hooks, clash) {
 			return // cancelled
 		}
@@ -312,6 +335,8 @@ func (s *Scheduler) mirrorTo(jctx, ctx context.Context, keys []string, o config.
 	var outB strings.Builder
 	var err error
 	copied := 0
+	var before *restic.Stats // the storage's stored size before its first copy, for BytesAdded
+	beforeRead := false
 	for _, k := range keys {
 		var all, hosts []string
 		if all, err = s.hot.Repo(k).Hostnames(jctx); err != nil {
@@ -333,6 +358,12 @@ func (s *Scheduler) mirrorTo(jctx, ctx context.Context, keys []string, o config.
 		}
 		if len(hosts) == 0 {
 			continue
+		}
+		if !beforeRead {
+			beforeRead = true
+			if st, e := s.offsiteC(o).Stats(jctx); e == nil {
+				before = st
+			}
 		}
 		var out string
 		out, err = s.offsiteC(o).CopyFrom(jctx, s.hot.RepoConfig(k), hosts, hooks)
@@ -358,6 +389,7 @@ func (s *Scheduler) mirrorTo(jctx, ctx context.Context, keys []string, o config.
 	case copied == 0:
 		res.OK = true
 		res.Message = "nothing to mirror to " + o.Label
+		res.BytesAdded = new(uint64) // nothing copied: nothing added
 		s.store.RecordJob(res)
 		// A storage that holds only server folder sets still needs retention.
 		if len(s.cfg.Load().ServerFoldersOn(o.ID)) == 0 {
@@ -369,6 +401,13 @@ func (s *Scheduler) mirrorTo(jctx, ctx context.Context, keys []string, o config.
 	res.Message = "copied to " + o.Label
 	if st, e := s.offsiteC(o).Stats(ctx); e == nil {
 		res.Message += " · now " + humanBytes(st.TotalSize)
+		if before != nil {
+			var added uint64
+			if st.TotalSize > before.TotalSize {
+				added = st.TotalSize - before.TotalSize
+			}
+			res.BytesAdded = &added
+		}
 	}
 	s.store.RecordJob(res)
 	s.log.Info("mirror ok", "storage", o.Label)
@@ -387,7 +426,7 @@ func (s *Scheduler) pruneOffsite(ctx context.Context, o config.Offsite) bool {
 // prune applies retention to one repo as job (history name) and reports
 // whether the caller should carry on: false only when the user cancelled.
 func (s *Scheduler) prune(ctx context.Context, cl *restic.Client, job string, target config.Offsite, where string) bool {
-	s.phaseJob(job)
+	s.phaseJobAt(job, where)
 	start := time.Now()
 	out, err := cl.ForgetPrune(ctx, s.cfg.Load().Retention, restic.StreamHooks{OnActivity: s.jobLine})
 	res := state.JobResult{Job: job, Target: target.ID, StartedAt: start, EndedAt: time.Now(), Output: out}
@@ -454,6 +493,7 @@ func (s *Scheduler) Check(ctx context.Context) {
 
 	hooks := restic.StreamHooks{OnProgress: s.jobProgress, OnActivity: s.jobLine}
 	for _, o := range s.cfg.Load().Offsite {
+		s.phaseJobAt("check", o.Label)
 		start := time.Now()
 		// Clear a stale lock first (see Mirror): the check needs the repository,
 		// and a lock left by a crashed job would fail it every time.
