@@ -69,8 +69,10 @@ async function request(method, path, body, extra) {
   }
   return data;
 }
-const getJSON = path => request("GET", path);
-const postJSON = (path, body) => request("POST", path, body === undefined ? {} : body);
+// extra (optional) is passed to request: use { timeout: 0 } for calls that talk to a
+// repository and may take long (test, initialise, unlock, list, find, compare, preview).
+const getJSON = (path, extra) => request("GET", path, undefined, extra);
+const postJSON = (path, body, extra) => request("POST", path, body === undefined ? {} : body, extra);
 function qs(path, params) {
   const u = new URLSearchParams();
   Object.entries(params || {}).forEach(([k, v]) => { if (v !== undefined && v !== null && v !== "") u.set(k, v); });
