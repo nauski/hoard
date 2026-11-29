@@ -287,10 +287,13 @@ different schedules are simply different sets. In the config file this is
   store the link alone; select the folder it points to), fails the run before
   anything is written. A folder that is present but empty, such as the
   mountpoint of a dataset that is not mounted, fails the run because nothing
-  was backed up ("no files found under the selected folders"); the empty
-  snapshot that run leaves at the storage is not counted as a backup. Both
-  causes are alerted on the first failure, without waiting for
-  `alert.failure_threshold`.
+  was backed up ("no files found under the selected folders"). hoard removes
+  the empty backup that run wrote to the storage, so it does not count against
+  the keep rules, and the result says so. If it cannot be removed, the result
+  says that it was left in the repository and why; it is then not counted as a
+  backup, and the mass-deletion check, where it is on, holds the backup before
+  it. Both causes are alerted on the first failure, without waiting for
+  `alert.failure_threshold`, and not again while the cause stays the same.
 - No filesystem snapshot is taken: files are read as they are while they may
   be changing. Do not point a set at live database files; back up dumps.
 - hoard leaves out its own data (the hot repositories and the directory of its

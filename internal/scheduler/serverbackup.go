@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nauski/hoard/internal/config"
@@ -139,8 +140,9 @@ func (s *Scheduler) serverBackupTo(ctx context.Context, set config.ServerFolders
 
 	repo := s.offsiteC(o) // carries the storage's upload limit
 	// The newest snapshot of this set before the run, for the mass-deletion
-	// check. An empty one from a failed run counts here: the deletion was
-	// reported when it was written and is not reported again on every run.
+	// check. An empty one that a failed run could not remove counts here: the
+	// deletion was reported when it was written and is not reported again on
+	// every run.
 	snaps, err := repo.Snapshots(ctx)
 	if err != nil {
 		return nil, failed(err, "", false)
@@ -173,13 +175,23 @@ func (s *Scheduler) serverBackupTo(ctx context.Context, set config.ServerFolders
 	if r.TotalFiles == 0 {
 		// restic succeeded but read no file at all: the folders are empty, as the
 		// mountpoint of a dataset that is not mounted is. Nothing was backed up.
-		// The empty snapshot stays in the repository; RefreshFolders ignores it.
+		// restic wrote an empty snapshot all the same; it is removed so that it
+		// does not count against the keep rules.
 		msg := "no files found under the selected folders, nothing backed up to " + o.Label
 		if r.WarningCount > 0 {
 			msg += fmt.Sprintf(" · %d files could not be read", r.WarningCount)
 		}
-		if failed(errors.New(msg), out, true) {
-			return nil, true
+		rmErr := forgetEmptySnapshot(ctx, repo, snaps, set.Name, r.SnapshotID)
+		if rmErr == nil {
+			msg += " · the empty backup was removed"
+		} else {
+			msg += " · the empty backup was left in the repository: " + rmErr.Error()
+		}
+		// Removed: the backup before this run is the newest again and nothing
+		// was lost, so there is no mass deletion to report or hold. Left
+		// behind: checked below as before; RefreshFolders ignores it.
+		if cancelled := failed(errors.New(msg), out, true); cancelled || rmErr == nil {
+			return nil, cancelled
 		}
 	} else {
 		res.EndedAt, res.Output, res.OK = time.Now(), out, true
@@ -192,8 +204,8 @@ func (s *Scheduler) serverBackupTo(ctx context.Context, set config.ServerFolders
 		s.folderOutcome(set.Name, o, true, res.Message, false)
 	}
 
-	// Also after a run that found no files: the backup before it is the one to
-	// hold when everything vanished.
+	// Also after a run that found no files and whose empty snapshot stayed: the
+	// backup before it is the one to hold when everything vanished.
 	if before == nil {
 		return nil, false
 	}
@@ -208,13 +220,51 @@ func (s *Scheduler) serverBackupTo(ctx context.Context, set config.ServerFolders
 	return a, false
 }
 
+// forgetEmptySnapshot removes the empty snapshot id that the run of folder set
+// host just wrote to repo. It does not prune: an empty snapshot references no
+// data. Nothing is deleted unless the repository lists a snapshot with exactly
+// that full id, of that host, whose summary says no file was processed, and
+// which was not in pre, the listing taken before the run. The error says why
+// the snapshot was left.
+func forgetEmptySnapshot(ctx context.Context, repo *restic.Client, pre []restic.Snapshot, host, id string) error {
+	if id == "" {
+		return errors.New("restic reported no snapshot id")
+	}
+	snaps, err := repo.Snapshots(ctx)
+	if err != nil {
+		return err
+	}
+	sameID := func(sn restic.Snapshot) bool { return sn.ID == id }
+	i := slices.IndexFunc(snaps, sameID)
+	switch {
+	case i < 0:
+		return errors.New("the snapshot of this run is not listed there")
+	case snaps[i].Hostname != host:
+		return errors.New("the snapshot reported for this run belongs to another host")
+	case snaps[i].Summary == nil || snaps[i].Summary.TotalFilesProcessed != 0:
+		return errors.New("the snapshot reported for this run is not empty")
+	case slices.ContainsFunc(pre, sameID):
+		return errors.New("the snapshot reported for this run was there before this run")
+	}
+	_, err = repo.ForgetSnapshot(ctx, id)
+	return err
+}
+
+// alertCause is the part of a failure message that names its cause: the text
+// before the first " · ". What follows (how many files could not be read,
+// what became of the empty snapshot) may change from run to run.
+func alertCause(msg string) string {
+	cause, _, _ := strings.Cut(msg, " · ")
+	return cause
+}
+
 // folderOutcome keeps the consecutive-failure count of one set on one storage
 // (key "server-backup:<name>@<id>") and alerts when it first reaches
 // alert.failure_threshold, like a client whose backups keep failing. atOnce
 // marks a failure that will not go away by itself and means nothing is being
 // backed up (a selected folder is missing, outside the root or a symlink; no
 // files were found): it is alerted the first time it is seen, and not again
-// while the message stays the same.
+// while the cause (see alertCause) stays the same.
 func (s *Scheduler) folderOutcome(name string, o config.Offsite, ok bool, msg string, atOnce bool) {
 	key := state.JobKey("server-backup:"+name, o.ID)
 	prev := s.store.OutcomeFor(key)
@@ -229,7 +279,7 @@ func (s *Scheduler) folderOutcome(name string, o config.Offsite, ok bool, msg st
 		threshold = 3
 	}
 	reached := n >= threshold && prev.ConsecutiveFailures < threshold
-	fresh := atOnce && (prev.ConsecutiveFailures == 0 || prev.Message != msg)
+	fresh := atOnce && (prev.ConsecutiveFailures == 0 || alertCause(prev.Message) != alertCause(msg))
 	if !ok && al.OnFailure && (reached || fresh) {
 		s.alert("server folder backup failing", fmt.Sprintf("%s to %s: %s (failed %d times)", name, o.Label, msg, n))
 	}

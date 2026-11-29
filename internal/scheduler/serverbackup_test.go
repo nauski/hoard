@@ -189,7 +189,9 @@ func TestServerBackupHoldsPreviousSnapshotOnMassDeletion(t *testing.T) {
 	if a := s.store.Snapshot().Clients["nas"].Anomaly; a != nil {
 		t.Fatalf("anomaly on the first backup: %+v", a)
 	}
-	for i := 0; i < 10; i++ {
+	// One file stays: a run without any file is a failure whose empty snapshot
+	// is removed (see TestServerBackupRemovesTheEmptySnapshot).
+	for i := 1; i < 10; i++ {
 		if err := os.Remove(filepath.Join(dir, fmt.Sprint(i))); err != nil {
 			t.Fatal(err)
 		}
@@ -197,8 +199,8 @@ func TestServerBackupHoldsPreviousSnapshotOnMassDeletion(t *testing.T) {
 	s.ServerBackup(ctx, "nas")
 
 	a := s.store.Snapshot().Clients["nas"].Anomaly
-	if a == nil || !a.Held || a.FilesBefore != 10 || a.FilesAfter != 0 {
-		t.Fatalf("anomaly = %+v, want held, 10 -> 0 files", a)
+	if a == nil || !a.Held || a.FilesBefore != 10 || a.FilesAfter != 1 {
+		t.Fatalf("anomaly = %+v, want held, 10 -> 1 files", a)
 	}
 	held := slices.ContainsFunc(hostSnaps(t, repos["a"], "nas"), func(sn restic.Snapshot) bool {
 		return sn.ShortID == a.PrevID && slices.Contains(sn.Tags, restic.TagHold)
@@ -214,13 +216,13 @@ func TestServerBackupHoldsPreviousSnapshotOnMassDeletion(t *testing.T) {
 	if got := s.store.Snapshot().Clients["nas"].Anomaly; got == nil || got.PrevID != a.PrevID {
 		t.Fatalf("anomaly lost on refresh: %+v", got)
 	}
-	// The folders stay empty: the deletion is not reported again on the next run.
+	// The folder stays as it is: the deletion is not reported again on the next run.
 	s.ServerBackup(ctx, "nas")
 	if note.count() != 1 {
 		t.Fatalf("the same deletion was alerted again: %v", note.calls)
 	}
 	if got := s.store.Snapshot().Clients["nas"].Anomaly; got == nil || got.PrevID != a.PrevID || !got.Held {
-		t.Fatalf("anomaly after another empty run = %+v, want it unchanged", got)
+		t.Fatalf("anomaly after another run = %+v, want it unchanged", got)
 	}
 }
 
@@ -589,5 +591,277 @@ func TestRefreshFoldersRetriesHoldOnItsStorage(t *testing.T) {
 	}
 	if held := holdsIn(t, repos["a"], "nas"); len(held) != 0 {
 		t.Fatalf("held in a = %v, want none", held)
+	}
+}
+
+// wrapRestic puts a logging wrapper around the real restic for s and returns
+// a func listing the calls made through it ("<args>" per line). $SWAP_ID
+// replaces the snapshot id a backup reports, $FAIL_LOOKUP fails the first
+// `snapshots` after a backup, $FAIL_FORGET fails every `forget`.
+func wrapRestic(t *testing.T, s *Scheduler) func() []string {
+	t.Helper()
+	dir := t.TempDir()
+	logf, mark := filepath.Join(dir, "log"), filepath.Join(dir, "after-backup")
+	script := `#!/bin/sh
+echo "$*" >> ` + logf + `
+case " $* " in
+*" backup "*)
+  : > ` + mark + `
+  if [ -n "$SWAP_ID" ]; then
+    restic "$@" | sed "s/\"snapshot_id\":\"[0-9a-f]*\"/\"snapshot_id\":\"$SWAP_ID\"/"
+    exit 0
+  fi ;;
+*" snapshots "*)
+  if [ -f ` + mark + ` ]; then
+    rm ` + mark + `
+    [ -n "$FAIL_LOOKUP" ] && { echo boom >&2; exit 1; }
+  fi ;;
+*" forget "*) [ -n "$FAIL_FORGET" ] && { echo boom >&2; exit 1; } ;;
+esac
+exec restic "$@"
+`
+	bin := filepath.Join(dir, "restic")
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s.resticBin = bin
+	return func() []string {
+		b, _ := os.ReadFile(logf)
+		return strings.Split(strings.TrimSpace(string(b)), "\n")
+	}
+}
+
+// callsOf returns the logged calls of one restic command.
+func callsOf(lines []string, cmd string) []string {
+	var out []string
+	for _, l := range lines {
+		if strings.Contains(" "+l+" ", " "+cmd+" ") {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// snapIDs returns the sorted full ids of repo's snapshots of host.
+func snapIDs(t *testing.T, repo *restic.Client, host string) []string {
+	t.Helper()
+	var ids []string
+	for _, sn := range hostSnaps(t, repo, host) {
+		ids = append(ids, sn.ID)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// emptiedSet returns a scheduler (restic wrapped, mass-deletion check on)
+// whose set "nas" was backed up once to storage a with 10 files and has lost
+// all of them since.
+func emptiedSet(t *testing.T) (*Scheduler, *restic.Client, func() []string, *recordingNotifier) {
+	t.Helper()
+	s, repos := folderSched(t, "a")
+	lines := wrapRestic(t, s)
+	note := &recordingNotifier{}
+	s.SetNotifier(note)
+	s.cfg.Update(func(c *config.Config) { c.Anomaly = config.Anomaly{Percent: 50} })
+	dir := addSet(t, s, "nas", 10, "a")
+	s.ServerBackup(context.Background(), "nas")
+	for i := 0; i < 10; i++ {
+		if err := os.Remove(filepath.Join(dir, fmt.Sprint(i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return s, repos["a"], lines, note
+}
+
+// The empty snapshot of a run without files is forgotten, that one alone and
+// without a prune. The run is still a failure; the backup before it is the
+// newest again, so there is no mass deletion to report and nothing to hold.
+func TestServerBackupRemovesTheEmptySnapshot(t *testing.T) {
+	s, repo, lines, note := emptiedSet(t)
+	ctx := context.Background()
+	if _, _, err := repo.Backup(ctx, []string{t.TempDir()}, nil, "other", nil, restic.BackupHooks{}); err != nil {
+		t.Fatal(err) // another host's empty snapshot must survive
+	}
+	before, other := snapIDs(t, repo, "nas"), snapIDs(t, repo, "other")
+
+	for run := 1; run <= 2; run++ { // the folders stay empty
+		s.ServerBackup(ctx, "nas")
+		r := s.store.Snapshot().LastByJob["server-backup:nas@a"]
+		if r.OK || !strings.Contains(r.Message, "no files found under the selected folders") ||
+			!strings.HasSuffix(r.Message, " · the empty backup was removed") {
+			t.Fatalf("run %d: result = %+v, want a failure saying the empty backup was removed", run, r)
+		}
+		forgets := callsOf(lines(), "forget")
+		if len(forgets) != run {
+			t.Fatalf("run %d: forget calls = %v, want one per run", run, forgets)
+		}
+		f := strings.Fields(forgets[run-1])
+		if id := f[len(f)-1]; f[len(f)-2] != "forget" || len(id) != 64 || slices.Contains(before, id) || slices.Contains(other, id) {
+			t.Fatalf("run %d: forget call %q, want exactly the full id of the new snapshot", run, forgets[run-1])
+		}
+		if got := snapIDs(t, repo, "nas"); !slices.Equal(got, before) {
+			t.Fatalf("run %d: snapshots of nas = %v, want them as before the run: %v", run, got, before)
+		}
+	}
+	if got := snapIDs(t, repo, "other"); !slices.Equal(got, other) {
+		t.Fatalf("snapshots of another host = %v, want %v", got, other)
+	}
+	if p := callsOf(lines(), "prune"); len(p) != 0 {
+		t.Fatalf("pruned: %v", p)
+	}
+	if a := s.store.Snapshot().Clients["nas"].Anomaly; a != nil {
+		t.Fatalf("anomaly = %+v, want none: nothing was lost", a)
+	}
+	if held := holdsIn(t, repo, "nas"); len(held) != 0 {
+		t.Fatalf("held = %v, want none", held)
+	}
+	if slices.ContainsFunc(note.calls, func(c string) bool { return strings.Contains(c, "files vanished") }) {
+		t.Fatalf("alerts = %v, want no mass deletion", note.calls)
+	}
+}
+
+// Nothing is forgotten unless the repository confirms that the reported id is
+// this set's empty snapshot of this run. The run then says the empty backup
+// stayed, and the mass-deletion check and hold work as they did before.
+func TestServerBackupLeavesAnEmptySnapshotItCannotConfirm(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name string
+		// prep arranges the fault and returns the reason the message must give.
+		prep    func(t *testing.T, s *Scheduler, repo *restic.Client) string
+		forgets int // forget calls expected
+	}{
+		{"the id belongs to another host", func(t *testing.T, s *Scheduler, repo *restic.Client) string {
+			if _, _, err := repo.Backup(ctx, []string{t.TempDir()}, nil, "other", nil, restic.BackupHooks{}); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("SWAP_ID", snapIDs(t, repo, "other")[0])
+			return "belongs to another host"
+		}, 0},
+		{"the snapshot has files", func(t *testing.T, s *Scheduler, repo *restic.Client) string {
+			t.Setenv("SWAP_ID", snapIDs(t, repo, "nas")[0]) // the good backup
+			return "is not empty"
+		}, 0},
+		{"the id is not in the repository", func(t *testing.T, s *Scheduler, repo *restic.Client) string {
+			t.Setenv("SWAP_ID", strings.Repeat("0", 64))
+			return "is not listed"
+		}, 0},
+		{"the lookup fails", func(t *testing.T, s *Scheduler, repo *restic.Client) string {
+			t.Setenv("FAIL_LOOKUP", "1")
+			return "restic snapshots"
+		}, 0},
+		{"an empty snapshot of an earlier run", func(t *testing.T, s *Scheduler, repo *restic.Client) string {
+			t.Setenv("FAIL_FORGET", "1")
+			s.ServerBackup(ctx, "nas") // leaves its empty snapshot behind
+			os.Unsetenv("FAIL_FORGET")
+			good := s.store.Snapshot().Clients["nas"].SnapshotID
+			for _, sn := range hostSnaps(t, repo, "nas") {
+				if !strings.HasPrefix(sn.ID, good) && sn.Original == "" {
+					t.Setenv("SWAP_ID", sn.ID)
+				}
+			}
+			return "was there before this run"
+		}, 1},
+		{"the forget fails", func(t *testing.T, s *Scheduler, repo *restic.Client) string {
+			t.Setenv("FAIL_FORGET", "1")
+			return "restic forget"
+		}, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, repo, lines, note := emptiedSet(t)
+			why := tc.prep(t, s, repo)
+			before, other := snapIDs(t, repo, "nas"), snapIDs(t, repo, "other")
+
+			s.ServerBackup(ctx, "nas")
+			r := s.store.Snapshot().LastByJob["server-backup:nas@a"]
+			if r.OK || !strings.Contains(r.Message, "no files found under the selected folders") ||
+				!strings.Contains(r.Message, " · the empty backup was left in the repository: ") || !strings.Contains(r.Message, why) {
+				t.Fatalf("result = %+v, want a failure saying the empty backup was left in the repository (%s)", r, why)
+			}
+			if f := callsOf(lines(), "forget"); len(f) != tc.forgets {
+				t.Fatalf("forget calls = %v, want %d", f, tc.forgets)
+			}
+			if p := callsOf(lines(), "prune"); len(p) != 0 {
+				t.Fatalf("pruned: %v", p)
+			}
+			// Nothing is gone: one snapshot more than before (the hold may
+			// have given the held one a new id), the other host untouched.
+			if n := len(hostSnaps(t, repo, "nas")); n != len(before)+1 {
+				t.Fatalf("nas has %d snapshots, want %d", n, len(before)+1)
+			}
+			if got := snapIDs(t, repo, "other"); !slices.Equal(got, other) {
+				t.Fatalf("snapshots of another host = %v, want %v", got, other)
+			}
+			a := s.store.Snapshot().Clients["nas"].Anomaly
+			if a == nil || !a.Held || a.FilesBefore != 10 || a.FilesAfter != 0 {
+				t.Fatalf("anomaly = %+v, want held, 10 -> 0 files", a)
+			}
+			if held := holdsIn(t, repo, "nas"); !slices.Equal(held, []string{a.PrevID}) {
+				t.Fatalf("held = %v, want [%s]", held, a.PrevID)
+			}
+			vanished := func() (n int) {
+				for _, c := range note.calls {
+					if strings.Contains(c, "files vanished") {
+						n++
+					}
+				}
+				return n
+			}
+			// The folders stay empty and the snapshot stays: the deletion is
+			// not reported again on the next run.
+			s.ServerBackup(ctx, "nas")
+			if vanished() != 1 {
+				t.Fatalf("alerts = %v, want the mass deletion told once", note.calls)
+			}
+			if got := s.store.Snapshot().Clients["nas"].Anomaly; got == nil || got.PrevID != a.PrevID || !got.Held {
+				t.Fatalf("anomaly after another empty run = %+v, want it unchanged", got)
+			}
+		})
+	}
+}
+
+// A run with files forgets nothing, and neither does one over an unchanged
+// set: no file changed, but the files are there.
+func TestServerBackupWithFilesForgetsNothing(t *testing.T) {
+	s, repos := folderSched(t, "a")
+	lines := wrapRestic(t, s)
+	addSet(t, s, "nas", 3, "a")
+	for run := 1; run <= 2; run++ {
+		s.ServerBackup(context.Background(), "nas")
+		if r := s.store.Snapshot().LastByJob["server-backup:nas@a"]; !r.OK {
+			t.Fatalf("run %d: result = %+v, want OK", run, r)
+		}
+		if n := len(hostSnaps(t, repos["a"], "nas")); n != run {
+			t.Fatalf("run %d: %d snapshots", run, n)
+		}
+	}
+	if f := callsOf(lines(), "forget"); len(f) != 0 {
+		t.Fatalf("forget calls = %v, want none", f)
+	}
+}
+
+// The count of unreadable files is not part of the cause: when only it
+// changes, the failure is not alerted again.
+func TestFolderOutcomeIgnoresTheUnreadableCount(t *testing.T) {
+	s, _ := fakeRestic(t, "a")
+	note := &recordingNotifier{}
+	s.SetNotifier(note)
+	s.cfg.Update(func(c *config.Config) { c.Alert = config.Alert{OnFailure: true, FailureThreshold: 9} })
+	o, _ := s.cfg.Load().OffsiteByID("a")
+	const cause = "no files found under the selected folders, nothing backed up to A storage"
+	for _, msg := range []string{
+		cause + " · 1 files could not be read · the empty backup was removed",
+		cause + " · 2 files could not be read · the empty backup was removed",
+		cause + " · the empty backup was removed",
+	} {
+		s.folderOutcome("nas", o, false, msg, true)
+	}
+	if note.count() != 1 {
+		t.Fatalf("alerts = %v, want one for the one cause", note.calls)
+	}
+	s.folderOutcome("nas", o, false, "/data/x does not exist", true)
+	if note.count() != 2 {
+		t.Fatalf("alerts = %v, want a second one for the new cause", note.calls)
 	}
 }
