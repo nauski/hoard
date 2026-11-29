@@ -300,8 +300,12 @@ different schedules are simply different sets. In the config file this is
   version id of another host is refused, and a shortened version id must match
   exactly one version of the set. Deleting one version acts on the storage
   the versions are shown from (the first ticked storage that has any); "all
-  versions" of a path is removed on every storage. Restoring a whole set is
-  done with restic and the recovery kit, which lists each storage's folder sets.
+  versions" of a path is removed on every storage. A set on several
+  storages is checked for vanished files on each of them; while such a
+  warning from another storage is open, Browse shows the set's versions on
+  that storage, so Review and "release hold" reach the held snapshot. Release
+  it before you dismiss the warning. Restoring a whole set is done with
+  restic and the recovery kit, which lists each storage's folder sets.
 
 **Adopting a repository that already holds your data.** A storage whose restic
 repository already exists (for example one filled by a script) can be added as

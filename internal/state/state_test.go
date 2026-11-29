@@ -1,7 +1,9 @@
 package state
 
 import (
+	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -39,5 +41,22 @@ func TestUpdateClientsEditsInPlaceAndPersists(t *testing.T) {
 	got := again.Snapshot().Clients
 	if len(got) != 2 || got["nas"].Storage != "box" || got["desk"].Hostname != "desk" {
 		t.Fatalf("clients after reload = %+v", got)
+	}
+}
+
+// A client's anomaly carries no storage, and the field is left out of the
+// state file then; one written before the field existed loads with it empty.
+func TestAnomalyStorageIsOptional(t *testing.T) {
+	raw, err := json.Marshal(Anomaly{PrevID: "p"})
+	if err != nil || strings.Contains(string(raw), "storage") {
+		t.Fatalf("client anomaly = %s, %v; want no storage key", raw, err)
+	}
+	var a Anomaly
+	if err := json.Unmarshal([]byte(`{"prev_id":"p","held":true}`), &a); err != nil || a.Storage != "" || !a.Held {
+		t.Fatalf("old anomaly = %+v, %v", a, err)
+	}
+	raw, _ = json.Marshal(Anomaly{Storage: "b"})
+	if !strings.Contains(string(raw), `"storage":"b"`) {
+		t.Fatalf("folder-set anomaly = %s, want its storage", raw)
 	}
 }

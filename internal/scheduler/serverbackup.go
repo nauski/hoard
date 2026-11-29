@@ -200,6 +200,7 @@ func (s *Scheduler) serverBackupTo(ctx context.Context, set config.ServerFolders
 		Summary: &restic.SnapshotSummary{TotalFilesProcessed: r.TotalFiles, TotalBytesProcessed: r.TotalBytes}}
 	a := s.checkAnomaly(ctx, set.Name, *before, after, repo)
 	if a != nil {
+		a.Storage = o.ID // the hold, the review and the release act on this storage
 		s.hold(ctx, a, repo)
 	}
 	return a, false

@@ -484,3 +484,102 @@ func TestServerBackupImmediateAlertKeepsTheThresholdAlert(t *testing.T) {
 		t.Fatalf("alerted above the threshold: %v", note.calls)
 	}
 }
+
+// holdsIn lists the short ids of host's snapshots in repo that carry the hold tag.
+func holdsIn(t *testing.T, repo *restic.Client, host string) []string {
+	t.Helper()
+	var ids []string
+	for _, sn := range hostSnaps(t, repo, host) {
+		if slices.Contains(sn.Tags, restic.TagHold) {
+			ids = append(ids, sn.ShortID)
+		}
+	}
+	return ids
+}
+
+// Two storages, and only the second finds the mass deletion: the anomaly
+// names that storage, the hold is set in its repository, and review, release
+// and the other reads of the set go there while the finding is open.
+func TestServerBackupHoldsOnTheStorageThatFoundTheDeletion(t *testing.T) {
+	s, repos := folderSched(t, "a", "b")
+	s.cfg.Update(func(c *config.Config) { c.Anomaly = config.Anomaly{Percent: 50} })
+	dir := addSet(t, s, "nas", 10, "b")
+	ctx := context.Background()
+	s.ServerBackup(ctx, "nas") // only b holds the backup with 10 files
+
+	for i := 1; i < 10; i++ {
+		if err := os.Remove(filepath.Join(dir, fmt.Sprint(i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.cfg.Update(func(c *config.Config) {
+		c.ServerFolders = []config.ServerFolders{{Name: "nas", Paths: []string{dir}, Storages: []string{"a", "b"}}}
+	})
+	s.ServerBackup(ctx, "nas") // a: first backup there; b: 10 -> 1 files
+
+	row := s.store.Snapshot().Clients["nas"]
+	an := row.Anomaly
+	if an == nil || an.Storage != "b" || !an.Held || an.FilesBefore != 10 || an.FilesAfter != 1 {
+		t.Fatalf("anomaly = %+v, want held, 10 -> 1 files, found on storage b", an)
+	}
+	if row.Storage != "a" {
+		t.Fatalf("row = %+v, want it read from the first storage a", row)
+	}
+	if held := holdsIn(t, repos["b"], "nas"); !slices.Equal(held, []string{an.PrevID}) {
+		t.Fatalf("held in b = %v, want [%s]", held, an.PrevID)
+	}
+	if held := holdsIn(t, repos["a"], "nas"); len(held) != 0 {
+		t.Fatalf("held in a = %v, want none", held)
+	}
+	// Review (diff), browse and release reach the set through FolderRepo.
+	repo, o, ok := s.FolderRepo("nas")
+	if !ok || o.ID != "b" {
+		t.Fatalf("FolderRepo while the finding is open = %q, %v; want b", o.ID, ok)
+	}
+	for _, id := range []string{an.PrevID, an.NewID} {
+		if _, err := FolderSnapshot(ctx, repo, "nas", id); err != nil {
+			t.Fatalf("snapshot %s of the finding is not in the repository the review reads: %v", id, err)
+		}
+	}
+	// Dismissed: the set is read from its first storage again.
+	s.store.ClearAnomaly("nas")
+	if _, o, _ := s.FolderRepo("nas"); o.ID != "a" {
+		t.Fatalf("FolderRepo after the dismissal = %q, want a", o.ID)
+	}
+}
+
+// A hold that could not be set when the deletion was found is retried in the
+// repository of the storage that found it, not in the one the row is read from.
+func TestRefreshFoldersRetriesHoldOnItsStorage(t *testing.T) {
+	ctx := context.Background()
+	s, repos := folderSched(t, "a", "b")
+	s.cfg.Update(func(c *config.Config) {
+		c.ServerFolders = []config.ServerFolders{{Name: "nas", Storages: []string{"a", "b"}}}
+	})
+	src := srcDir(t)
+	for _, id := range []string{"a", "b", "b"} {
+		if _, _, err := repos[id].Backup(ctx, []string{src}, nil, "nas", nil, restic.BackupHooks{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inB := hostSnaps(t, repos["b"], "nas")
+	slices.SortFunc(inB, func(x, y restic.Snapshot) int { return x.Time.Compare(y.Time) })
+	s.RefreshFolders(ctx)
+	s.store.UpdateClients(func(m map[string]state.Client) {
+		c := m["nas"]
+		c.Anomaly = &state.Anomaly{PrevID: inB[0].ShortID, NewID: inB[1].ShortID, Storage: "b"} // the hold failed
+		m["nas"] = c
+	})
+
+	s.RefreshFolders(ctx)
+	row := s.store.Snapshot().Clients["nas"]
+	if row.Storage != "a" || row.Anomaly == nil || !row.Anomaly.Held {
+		t.Fatalf("row = %+v, anomaly = %+v; want the row from a and the hold set", row, row.Anomaly)
+	}
+	if held := holdsIn(t, repos["b"], "nas"); !slices.Equal(held, []string{row.Anomaly.PrevID}) {
+		t.Fatalf("held in b = %v, want [%s]", held, row.Anomaly.PrevID)
+	}
+	if held := holdsIn(t, repos["a"], "nas"); len(held) != 0 {
+		t.Fatalf("held in a = %v, want none", held)
+	}
+}

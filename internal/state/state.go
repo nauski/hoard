@@ -99,6 +99,11 @@ type Anomaly struct {
 	BytesAfter  uint64    `json:"bytes_after"`
 	// Held is true once PrevID carries the hold tag (retention cannot drop it).
 	Held bool `json:"held"`
+	// Storage is set only for a server folder set: the id of the offsite
+	// storage whose repository holds PrevID and NewID. A set stored on several
+	// storages is checked on each; the hold, the review and the release act
+	// on this one. Empty for clients (hot repository).
+	Storage string `json:"storage,omitempty"`
 }
 
 // ClientInfo is what a client last told the server about itself in a check-in.

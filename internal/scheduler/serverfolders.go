@@ -90,16 +90,25 @@ func (s *Scheduler) RefreshFolders(ctx context.Context) {
 			if sn.Summary != nil {
 				c.Size = sn.Summary.TotalBytesProcessed
 			}
-			// Retry a hold that could not be set when the mass deletion was found.
-			if a := prev[set.Name].Anomaly; a != nil && !a.Held {
-				s.hold(ctx, a, s.offsiteC(o))
-			}
 			rows[set.Name] = c
 			found = true
 			break
 		}
 		if !found && !unreadable {
 			gone = append(gone, set.Name)
+		}
+		// Retry a hold that could not be set when the mass deletion was found,
+		// in the repository of the storage that found it. A finding recorded
+		// before the storage was kept (0.36 development builds) is retried
+		// where the row was read from, as it was then.
+		if a := prev[set.Name].Anomaly; a != nil && !a.Held {
+			id := a.Storage
+			if id == "" {
+				id = rows[set.Name].Storage
+			}
+			if o, ok := cfg.OffsiteByID(id); ok && slices.Contains(set.Storages, id) {
+				s.hold(ctx, a, s.offsiteC(o))
+			}
 		}
 	}
 	s.store.UpdateClients(func(m map[string]state.Client) {
@@ -115,10 +124,13 @@ func (s *Scheduler) RefreshFolders(ctx context.Context) {
 	})
 }
 
-// FolderRepo returns the offsite repository that holds folder set host's
-// snapshots: the storage its freshness row was read from (the first listed
-// one that has snapshots), else the set's first storage. ok is false when
-// host is not a folder set or the set has no storage.
+// FolderRepo returns the offsite repository that folder set host's versions
+// are read from: the storage its freshness row was read from (the first
+// listed one that has snapshots), else the set's first storage. While a mass
+// deletion found on another of its storages is open (not dismissed), it is
+// that storage instead: the snapshot ids of the finding, and the held
+// snapshot to review and release, exist only there. ok is false when host is
+// not a folder set or the set has no storage.
 func (s *Scheduler) FolderRepo(host string) (*restic.Client, config.Offsite, bool) {
 	cfg := s.cfg.Load()
 	set, ok := cfg.ServerFolder(host)
@@ -126,8 +138,11 @@ func (s *Scheduler) FolderRepo(host string) (*restic.Client, config.Offsite, boo
 		return nil, config.Offsite{}, false
 	}
 	ids := set.Storages
-	if id := s.store.Snapshot().Clients[host].Storage; slices.Contains(ids, id) {
-		ids = []string{id}
+	row := s.store.Snapshot().Clients[host]
+	if a := row.Anomaly; a != nil && slices.Contains(ids, a.Storage) {
+		ids = []string{a.Storage}
+	} else if slices.Contains(ids, row.Storage) {
+		ids = []string{row.Storage}
 	}
 	for _, id := range ids {
 		if o, ok := cfg.OffsiteByID(id); ok {

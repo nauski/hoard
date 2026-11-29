@@ -555,7 +555,7 @@ async function refresh(){
       const anCell = an ? '<div style="margin-top:4px"><span class="badge b-bad" title="The newest backup has far fewer files than the one before it">'+(an.files_before-an.files_after)+' files vanished</span> '
         + '<button class="mini" data-host="'+esc(c.hostname)+'" data-new="'+esc(an.new_id)+'" data-prev="'+esc(an.prev_id)+'" onclick="reviewAnomaly(this.dataset.host,this.dataset.new,this.dataset.prev)">Review</button> '
         + '<button class="mini" data-host="'+esc(c.hostname)+'" onclick="dismissAnomaly(this.dataset.host)">Dismiss</button>'
-        + '<div class="sub">'+an.files_before+' → '+an.files_after+' files · previous snapshot '+esc(an.prev_id)+(an.held?' is held':' not held yet (retrying)')+'</div></div>' : '';
+        + '<div class="sub">'+an.files_before+' → '+an.files_after+' files · previous snapshot '+esc(an.prev_id)+(an.storage?' on '+esc(storageLabel(an.storage)):'')+(an.held?' is held':' not held yet (retrying)')+'</div></div>' : '';
       const o = (st.outcomes||{})[c.hostname];
       let runCell = '<span class="sub">—</span>';
       if(o){
@@ -753,6 +753,9 @@ async function reviewAnomaly(host, newId, prevId){
   const el=$("#diffOut"); if(el) el.scrollIntoView({block:"center"});
 }
 async function dismissAnomaly(host){
+  // A folder set is browsed on the storage of the finding only while it is open.
+  const c=(lastStatus.clients||{})[host]||{}, an=c.anomaly||{};
+  if(an.storage && an.held && an.storage!==c.storage && !confirm("The held snapshot "+an.prev_id+" is on "+storageLabel(an.storage)+". After dismissing, Browse shows this folder set on its first storage again, so that hold can no longer be released from here.\n\nRelease it first (Review, then Release) unless you want to keep that snapshot. Dismiss anyway?")) return;
   await fetch("/api/anomaly/dismiss",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({host})});
   refresh();
 }
