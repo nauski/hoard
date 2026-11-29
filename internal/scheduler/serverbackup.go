@@ -68,11 +68,12 @@ func (s *Scheduler) ServerBackup(ctx context.Context, name string) {
 	s.beginJob(job, cancel)
 	defer s.endJob()
 
-	// Every path is checked again at each run. A dataset that is not mounted
-	// must fail the run: restic would only warn and write a snapshot without it.
+	// Every path is checked again at each run. A folder that is gone or has
+	// become a symlink must fail the run: restic would only warn and write a
+	// snapshot without it.
 	var pathErr error
 	for _, p := range set.Paths {
-		if _, err := config.ResolveInRoot(cfg.SourceRoot, p); err != nil {
+		if err := config.CheckFolder(cfg.SourceRoot, p); err != nil {
 			pathErr = err
 			break
 		}
@@ -166,15 +167,30 @@ func (s *Scheduler) serverBackupTo(ctx context.Context, set config.ServerFolders
 		return nil, failed(err, out)
 	}
 
-	res.EndedAt, res.Output, res.OK = time.Now(), out, true
-	res.Message = "backed up to " + o.Label + " · " + humanBytes(r.DataAddedPacked) + " added"
-	if r.WarningCount > 0 { // restic exit code 3: a warning, not a failure
-		res.Message += fmt.Sprintf(" · warning: %d files could not be read", r.WarningCount)
+	if r.TotalFiles == 0 {
+		// restic succeeded but read no file at all: the folders are empty, as the
+		// mountpoint of a dataset that is not mounted is. Nothing was backed up.
+		// The empty snapshot stays in the repository; newestSnapshot ignores it.
+		msg := "no files found under the selected folders, nothing backed up to " + o.Label
+		if r.WarningCount > 0 {
+			msg += fmt.Sprintf(" · %d files could not be read", r.WarningCount)
+		}
+		if failed(errors.New(msg), out) {
+			return nil, true
+		}
+	} else {
+		res.EndedAt, res.Output, res.OK = time.Now(), out, true
+		res.Message = "backed up to " + o.Label + " · " + humanBytes(r.DataAddedPacked) + " added"
+		if r.WarningCount > 0 { // restic exit code 3: a warning, not a failure
+			res.Message += fmt.Sprintf(" · warning: %d files could not be read", r.WarningCount)
+		}
+		s.store.RecordJob(res)
+		s.log.Info("server backup ok", "set", set.Name, "storage", o.Label)
+		s.folderOutcome(set.Name, o, true, res.Message)
 	}
-	s.store.RecordJob(res)
-	s.log.Info("server backup ok", "set", set.Name, "storage", o.Label)
-	s.folderOutcome(set.Name, o, true, res.Message)
 
+	// Also after a run that found no files: the backup before it is the one to
+	// hold when everything vanished.
 	if before == nil {
 		return nil, false
 	}

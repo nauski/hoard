@@ -233,3 +233,27 @@ func TestExampleConfigHasServerFolders(t *testing.T) {
 		t.Error("the example does not mention HOARD_SOURCE_ROOT")
 	}
 }
+
+// restic stores a selected symlink as the link alone, so such a set would
+// back up nothing: a path whose last component is a link is refused even
+// when it leads to a directory inside the root.
+func TestValidateServerFoldersRejectsSymlinkedFolder(t *testing.T) {
+	c, root := folderCfg(t)
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(filepath.Join(root, "a"), link); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{link, link + "/"} {
+		err := c.ValidateServerFolders([]ServerFolders{{Name: "nas", Paths: []string{p}}}, nil)
+		if err == nil || !strings.Contains(err.Error(), "symbolic link") {
+			t.Fatalf("path %q: err = %v, want a refusal naming the symbolic link", p, err)
+		}
+	}
+	// A link earlier in the path is still judged by where it resolves to.
+	if err := os.Symlink(filepath.Join(root, "b"), filepath.Join(root, "viab")); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ValidateServerFolders([]ServerFolders{{Name: "nas", Paths: []string{filepath.Join(root, "viab", "c")}}}, nil); err != nil {
+		t.Fatalf("a link in the middle of the path was refused: %v", err)
+	}
+}

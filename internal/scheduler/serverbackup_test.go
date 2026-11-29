@@ -341,3 +341,75 @@ func TestServerBackupOfUnknownOrOffSetDoesNothing(t *testing.T) {
 		t.Fatalf("history has %d entries, running = %q", n, s.Running())
 	}
 }
+
+// restic exits 0 when the folders hold no files (the mountpoint of a dataset
+// that is not mounted). That run backed up nothing: it is a failure, and its
+// empty snapshot must not make the row look fresh.
+func TestServerBackupWithNoFilesIsAFailure(t *testing.T) {
+	s, _ := folderSched(t, "a")
+	dir := addSet(t, s, "nas", 2, "a")
+	ctx := context.Background()
+	s.ServerBackup(ctx, "nas")
+	good := s.store.Snapshot().Clients["nas"]
+	if good.SnapshotID == "" {
+		t.Fatal("no row after the first backup")
+	}
+	for i := 0; i < 2; i++ {
+		if err := os.Remove(filepath.Join(dir, fmt.Sprint(i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	s.ServerBackup(ctx, "nas")
+	r := s.store.Snapshot().LastByJob["server-backup:nas@a"]
+	if r.OK || !strings.Contains(r.Message, "no files found under the selected folders") || !strings.Contains(r.Message, "A storage") {
+		t.Fatalf("result = %+v, want a failure saying no files were found, naming the storage", r)
+	}
+	if o := s.store.OutcomeFor("server-backup:nas@a"); o.OK || o.ConsecutiveFailures != 1 {
+		t.Fatalf("outcome = %+v, want one failure", o)
+	}
+	row := s.store.Snapshot().Clients["nas"]
+	if row.SnapshotID != good.SnapshotID || !row.LastSnapshot.Equal(good.LastSnapshot) {
+		t.Fatalf("row = %+v, want it still at the last backup that held files (%s)", row, good.SnapshotID)
+	}
+	// The hourly refresh does not pick the empty snapshot up either.
+	s.RefreshFolders(ctx)
+	if row := s.store.Snapshot().Clients["nas"]; row.SnapshotID != good.SnapshotID {
+		t.Fatalf("row after a refresh = %+v, want %s", row, good.SnapshotID)
+	}
+}
+
+// A set that never held a file has no row to show as protected.
+func TestServerBackupOfEmptyFolderLeavesNoFreshRow(t *testing.T) {
+	s, _ := folderSched(t, "a")
+	addSet(t, s, "nas", 0, "a")
+	s.ServerBackup(context.Background(), "nas")
+	if r := s.store.Snapshot().LastByJob["server-backup:nas@a"]; r.OK {
+		t.Fatalf("result = %+v, want a failure", r)
+	}
+	if row, ok := s.store.Snapshot().Clients["nas"]; ok && !row.LastSnapshot.IsZero() {
+		t.Fatalf("row = %+v, want no backup time from an empty snapshot", row)
+	}
+}
+
+// A saved folder that was later replaced by a symlink (even to a directory
+// inside the root) fails the run: restic would store the link alone.
+func TestServerBackupFailsWhenAFolderBecameASymlink(t *testing.T) {
+	s, repos := folderSched(t, "a")
+	dir := addSet(t, s, "nas", 2, "a")
+	moved := dir + "-moved"
+	if err := os.Rename(dir, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, dir); err != nil {
+		t.Fatal(err)
+	}
+	s.ServerBackup(context.Background(), "nas")
+	r := s.store.Snapshot().LastByJob["server-backup:nas@a"]
+	if r.OK || !strings.Contains(r.Message, "symbolic link") {
+		t.Fatalf("result = %+v, want a failure naming the symbolic link", r)
+	}
+	if len(hostSnaps(t, repos["a"], "nas")) != 0 {
+		t.Fatal("a snapshot was written for a folder that is a symlink")
+	}
+}

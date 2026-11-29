@@ -88,17 +88,12 @@ func (s *Server) handleServerBrowse(w http.ResponseWriter, r *http.Request) {
 	dir = filepath.Clean(dir)
 	dirs := []sub{}
 	for _, e := range entries {
-		p := filepath.Join(dir, e.Name())
+		// Real directories only. A link is never offered, wherever it leads:
+		// restic would store the link alone, so the set would back up nothing.
 		if !e.IsDir() {
-			// A link counts only when it leads to a directory inside the root.
-			if e.Type()&os.ModeSymlink == 0 {
-				continue
-			}
-			if _, err := config.ResolveInRoot(root, p); err != nil {
-				continue
-			}
+			continue
 		}
-		dirs = append(dirs, sub{e.Name(), p})
+		dirs = append(dirs, sub{e.Name(), filepath.Join(dir, e.Name())})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"dir": dir, "dirs": dirs})
 }

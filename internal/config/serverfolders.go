@@ -83,6 +83,19 @@ func ResolveInRoot(root, p string) (string, error) {
 	return rp, nil
 }
 
+// CheckFolder reports whether p can be a folder of a folder set: an existing
+// directory inside root (see ResolveInRoot) that is not itself a symbolic
+// link. restic stores a selected link as the link alone, so such a folder
+// would back up nothing. Links earlier in the path are judged by where they
+// lead, as before.
+func CheckFolder(root, p string) error {
+	if fi, err := os.Lstat(filepath.Clean(p)); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("folder %q is a symbolic link; select the folder it points to instead", p)
+	}
+	_, err := ResolveInRoot(root, p)
+	return err
+}
+
 // ValidateServerFolders checks a list of folder sets that is about to replace
 // c.ServerFolders. takenHosts are the hosts present in a hot repository; a
 // set may not reuse one of them or the name of an enrolled client. A path the
@@ -109,7 +122,7 @@ func (c *Config) ValidateServerFolders(sets []ServerFolders, takenHosts []string
 			if slices.Contains(old.Paths, p) {
 				continue
 			}
-			if _, err := ResolveInRoot(c.SourceRoot, p); err != nil {
+			if err := CheckFolder(c.SourceRoot, p); err != nil {
 				return fmt.Errorf("folder set %q: %w", f.Name, err)
 			}
 		}

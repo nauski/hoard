@@ -13,10 +13,16 @@ import (
 	"github.com/nauski/hoard/internal/state"
 )
 
-// newestSnapshot returns host's newest snapshot among snaps, nil if none.
+// newestSnapshot returns host's newest snapshot among snaps, nil if none. A
+// snapshot whose summary says it holds no files does not count: it is what a
+// run over empty folders (a dataset that is not mounted) leaves behind, and
+// it is neither a backup to show as fresh nor one to compare the next with.
 func newestSnapshot(snaps []restic.Snapshot, host string) *restic.Snapshot {
 	var newest *restic.Snapshot
 	for i, sn := range snaps {
+		if sn.Summary != nil && sn.Summary.TotalFilesProcessed == 0 {
+			continue
+		}
 		if sn.Hostname == host && (newest == nil || sn.Time.After(newest.Time)) {
 			newest = &snaps[i]
 		}

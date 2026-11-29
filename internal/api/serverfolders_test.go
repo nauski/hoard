@@ -317,3 +317,26 @@ func TestRecoveryKitListsFolderSetsPerStorage(t *testing.T) {
 		t.Fatal("a set that is stored nowhere must not be listed under a storage")
 	}
 }
+
+// A link is never offered, not even one that leads to a directory inside the
+// root: selecting it would back up the link alone.
+func TestBrowseDoesNotListSymlinks(t *testing.T) {
+	srv, _, _, root := folderServer(t)
+	if err := os.Symlink(filepath.Join(root, "one"), filepath.Join(root, "inside")); err != nil {
+		t.Fatal(err)
+	}
+	w := getReq(srv.handleServerBrowse, "/api/server/browse")
+	var got struct{ Dirs []struct{ Name string } }
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if len(got.Dirs) != 2 || got.Dirs[0].Name != "one" || got.Dirs[1].Name != "two" {
+		t.Fatalf("listing = %+v, want only the directories one and two (no links)", got.Dirs)
+	}
+
+	// Saving a set over the link is refused too.
+	w = post(t, srv.handleSetConfig, "/api/config", setsBody(t, config.ServerFolders{Name: "nas", Paths: []string{filepath.Join(root, "inside")}}))
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "symbolic link") {
+		t.Fatalf("save over a link: %d %s", w.Code, w.Body)
+	}
+}
