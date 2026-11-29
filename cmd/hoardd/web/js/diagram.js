@@ -84,7 +84,7 @@ function hubHTML(m) {
     <a class="dhub" href="${m.hub.href}" style="${box(h)}">
       <div class="dhub-head" style="height:${HUB.headH}px;padding-top:0;padding-bottom:0">${dot(m.hub.state)}<span class="dhub-name">hoard</span><span class="hint">this server</span></div>
       <div class="dhub-copy" style="height:${HUB.copyH}px;box-sizing:border-box;overflow:hidden"><div class="hint">Copy of the machines on this server</div>
-        <div class="stat-num">${m.hub.size || "—"}</div>
+        <div class="stat-num">${m.hub.size || "unknown"}</div>
         <div class="muted small">${m.hub.keep}</div>
         ${m.hub.offsiteAt ? html`<div class="muted small">goes offsite at <span class="chip">${m.hub.offsiteAt}</span></div>` : html`<div class="muted small">no time is set for going offsite</div>`}</div>
       <div class="dhub-lane" style="margin-top:${HUB.laneGap}px;height:${HUB.laneH}px;box-sizing:border-box;overflow:hidden"><strong>Straight through.</strong> Folders already on this server skip the local copy.</div>

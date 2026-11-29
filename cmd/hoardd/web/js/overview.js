@@ -14,16 +14,24 @@
       <section class="section" aria-label="Where backups go"><div class="cap">Where everything goes · click anything to open it</div><div class="diagram-box" id="ovHub"></div></section>
       <section class="section" aria-label="A night"><div class="cap">A night, hour by hour</div><div id="ovNight"></div></section>
       <section class="section" aria-label="Last night"><div class="cap">Last night</div><div class="tiles" id="ovLast"></div></section>`);
-    let cfg = null, hist = null, fc = null, cfgError = "", loaded = false;
+    let cfg = null, hist = null, fc = null, cfgError = "", loaded = false, snaps = null;
     const load = async () => {
       try { cfg = await getConfig(); cfgError = ""; } catch (e) { cfgError = e.message; }
       try { hist = (await getJSON("/api/history")) || []; } catch (e) { /* keep the last list; null until one loaded */ }
       try { fc = await getJSON("/api/forecast"); } catch (e) { /* the forecast is optional */ }
+      // the snapshot list is read only when a machine's newest backup is newer than its last copy (rule in health.js)
+      if (cfg && S.status && Health.needsSnaps(S.status, cfg, Date.now()).length) {
+        try {
+          const by = {};
+          ((await getJSON("/api/snapshots", { timeout: 0 })) || []).forEach(x => { (by[x.hostname] = by[x.hostname] || []).push(x.time); });
+          snaps = by;
+        } catch (e) { /* snaps stays as it was: "not confirmed yet" until it can be read */ }
+      }
       loaded = true;
     };
     const paint = () => {
       if (v.closed || !loaded) return; // until the first load is done the page says "Loading…" only
-      const r = Health.assess({ status: S.status, config: cfg, history: hist, now: Date.now(), statusError: S.statusError, statusOK: S.statusOK });
+      const r = Health.assess({ status: S.status, config: cfg, history: hist, now: Date.now(), statusError: S.statusError, statusOK: S.statusOK, snaps });
       const asOf = r.asOf ? " as of " + fmtHM(r.asOf) : "";
       const body = ["#ovBanners", "#ovHub", "#ovNight", "#ovLast"].map(x => $(x));
       body.forEach(el => el.classList.toggle("is-stale", r.kind !== "ok"));
@@ -37,10 +45,10 @@
         setHTMLIfChanged($("#ovHead"), html`<h1 class="title">${r.title}</h1><p class="lead">${leadLine(r)}</p>`);
       }
       const st = S.status;
-      const probs = r.kind === "ok" ? r.probs : Health.problems(st, cfg, S.statusOK || Date.now());
+      const probs = r.kind === "ok" ? r.probs : Health.problems(st, cfg, S.statusOK || Date.now(), snaps);
       const more = probs.length - SHOWN;
       setHTMLIfChanged($("#ovBanners"), html`${(more > 0 && !allBanners ? probs.slice(0, SHOWN) : probs).map(bannerHTML)}${more > 0 ? html`<button type="button" class="linkbtn" data-act="banners" aria-expanded="${allBanners ? "true" : "false"}">${allBanners ? "show fewer" : "and " + more + " more: show all"}</button>` : ""}`);
-      setHTMLIfChanged($("#ovHub"), hubHTML(hubModel(st, cfg, S.stats, fc)));
+      setHTMLIfChanged($("#ovHub"), hubHTML(hubModel(st, cfg, S.stats, fc, snaps)));
       setHTMLIfChanged($("#ovNight"), nightHTML(Health.night(st, cfg)));
       setHTMLIfChanged($("#ovLast"), lastNightHTML(Health.lastNight(st, hist, Date.now())));
     };
@@ -61,20 +69,21 @@
     const when = t => dayDiff(t) === 0 ? fmtHM(t) + " today" : dayDiff(t) === 1 ? fmtHM(t) + " yesterday" : fmtWhen(t);
     let s = r.total ? r.ran + " of " + r.total + (r.total === 1 ? " source" : " sources") + " backed up in the last 24 hours. " : "No machine or folder set is set up yet. ";
     if (!r.copies.length) return s + "No offsite storage is set up.";
-    if (r.copiesDiffer) return s + "Last copy offsite: " + r.copies.map(c => c.label + " " + (c.at ? when(c.at) : "never")).join(", ") + ".";
+    const w = r.waiting.n ? " " + (r.waiting.n === 1 ? "1 backup" : r.waiting.n + " backups") + " made since the last copy go offsite " + r.waiting.at + "." : "";
+    if (r.copiesDiffer) return s + "Last copy offsite: " + r.copies.map(c => c.label + " " + (c.at ? when(c.at) : "never")).join(", ") + "." + w;
     const at = r.copies.map(c => c.at).filter(Boolean).sort((a, b) => ms(a) - ms(b)).pop();
-    return s + (at ? "The newest copy offsite is from " + when(at) + "." : "Nothing has gone offsite yet.");
+    return s + (at ? "The newest copy offsite is from " + when(at) + "." : "Nothing has gone offsite yet.") + w;
   }
 
-  function hubModel(st, cfg, stats, fc) {
+  function hubModel(st, cfg, stats, fc, snaps) {
     const { machines, folders } = sources(st);
     const chip = s => isHHMM(s) ? s : (s ? "every " + s : "");
-    const node = (c, href) => ({ name: c.hostname, href, state: sourceState(c, st).state, chip: chip(c.schedule),
+    const node = (c, href) => ({ name: c.hostname, href, state: sourceState(c, st, snaps).state, chip: chip(c.schedule),
       running: !!c.busy, storages: c.offsite || [] });
     return {
       machines: machines.map(c => node(c, link("machines", c.hostname))),
       folders: folders.map(c => node(c, link("folders", c.hostname))),
-      hub: { href: "#/storage", state: Health.hubState(st), size: stats && stats.hot ? fmtBytes(stats.hot.total_size) : "",
+      hub: { href: "#/storage", state: Health.hubState(st), size: stats && stats.hot ? fmtBytes(stats.hot.total_size) : S.statsWaiting ? "measuring…" : "unknown",
         keep: keepShort(cfg.retention), offsiteAt: isHHMM(cfg.schedule.mirror) ? cfg.schedule.mirror : "", mirrorRunning: st.running === "mirror" },
       storages: (cfg.offsite || []).map(o => {
         const u = storageUsage(o.id, o.capacity_gb, stats, fc), chk = (st.jobs || {})["check@" + o.id];

@@ -15,7 +15,7 @@
     return sideList("Machines", items, { href: "#/machines/~new", text: "+ Add a machine" });
   }
 
-  function sentence(c) {
+  function sentence(c, cfgNow, hostSnaps) {
     const s = [];
     const where = (c.offsite || []).map(storageLabel);
     if (c.busy) s.push("Backing up now.");
@@ -24,7 +24,11 @@
     else s.push("Backed up " + fmtAgo(c.last_snapshot) + ".");
     if (!where.length) s.push("Not offsite: no storage is chosen for this machine.");
     else if (isZero(c.last_snapshot)) s.push("Nothing to copy to " + listWords(where) + " yet.");
-    else s.push("Its backups are kept on this server and go to " + listWords(where) + ".");
+    else {
+      s.push("Its backups are kept on this server and go to " + listWords(where) + ".");
+      // not offsite until a copy made after the newest backup exists (rule in health.js)
+      c.offsite.forEach(id => { const w = Health.copyWords(c, id, S.status, cfgNow, Date.now(), hostSnaps); if (w) s.push(w); });
+    }
     return s.join(" ");
   }
 
@@ -78,6 +82,7 @@
     let cc = null, cfg = null, loadError = "", settingsLoading = true;
     let snaps = null, snapsState = "loading", snapsError = "";
     let backupNote = null, pending = null;
+    const hostSnaps = () => snapsState === "ok" && snaps ? { [host]: snaps.map(x => x.time) } : undefined;
     const ac = new AbortController(); // the long listing stops when the page is left
     v.cleanups.push(() => ac.abort());
     const row = () => S.status.clients[host] || { hostname: host };
@@ -102,6 +107,9 @@
         snapsState = "ok";
       } catch (e) { snaps = null; snapsState = "error"; snapsError = e.message || "no reason given"; }
       paintSnaps();
+      if (v.closed) return;
+      paintLive(); // the sentence and the card below say whether the newest backup is covered by a copy
+      if (ready() && !$("#mWhere .form")) setHTMLIfChanged($("#mWhere"), whereView());
     }
     const failView = title => html`${title ? html`<div class="cap">${title}</div>` : ""}<p class="msg err">The settings did not load: ${loadError}. Try again.</p><button class="btn" data-act="reload-settings">Try again</button>`;
     const loadingView = title => html`${title ? html`<div class="cap">${title}</div>` : ""}<p class="empty">Loading…</p>`;
@@ -109,7 +117,7 @@
       if (v.closed) return;
       const c = row();
       setHTMLIfChanged($("#mSide"), side(S.status, host));
-      setHTMLIfChanged($("#mHead"), html`<div><h1 class="title">${host}</h1><p class="lead">${sentence(c)}</p>${backupNoteView()}</div>
+      setHTMLIfChanged($("#mHead"), html`<div><h1 class="title">${host}</h1><p class="lead">${sentence(c, cfg, hostSnaps())}</p>${backupNoteView()}</div>
         <div class="actions"><button class="btn pri" data-act="backup">Back up now</button><a class="btn" href="${link("restore", host)}">Restore files</a></div>`);
       setHTMLIfChanged($("#mAttention"), html`${attention(c)}`);
     }
@@ -206,10 +214,12 @@
       const routed = c.offsite_server; // null = follows the defaults
       if (!editing) {
         const mirror = id => (S.status.jobs || {})["mirror@" + id], none = isZero(c.last_snapshot);
-        // the server records one mirror run for all machines, not which machines it carried: no time is claimed for this one
+        // the server records one mirror run for all machines, not which machines it carried: it counts for this one only
+        // when it ended after the machine's newest backup (Health.copyState)
+        const where = id => { const m = mirror(id), cs = Health.copyState(c, id, S.status, cfg, Date.now(), hostSnaps()); return none ? "nothing to copy yet" : !m ? "goes here; no copy has finished yet" : !m.ok ? "last copy of the machines failed" : cs === "ok" ? "goes here; last copy of the machines " + fmtWhen(m.ended_at) : Health.copyWords(c, id, S.status, cfg, Date.now(), hostSnaps()); };
         return html`<div class="cap">Where it goes</div>
           <div class="row">${dot(isZero(c.last_snapshot) ? "idle" : "ok")}<span class="grow">This server</span><span class="meta">${c.size ? fmtBytes(c.size) + " in the newest backup" : "no backup yet"}</span></div>
-          ${(c.offsite || []).map(id => { const m = mirror(id); return html`<div class="row">${dot(none ? "idle" : storageState(id, S.status).state)}<span class="grow">${storageLabel(id)}${wish.includes(id) && !(routed || []).includes(id) ? html` <span class="meta">(chosen on the machine itself)</span>` : ""}</span><span class="meta">${none ? "nothing to copy yet" : m ? (m.ok ? "goes here; last copy of the machines " + fmtWhen(m.ended_at) : "last copy of the machines failed") : "goes here; no copy has finished yet"}</span></div>`; })}
+          ${(c.offsite || []).map(id => { const m = mirror(id); return html`<div class="row">${dot(none ? "idle" : storageState(id, S.status).state)}<span class="grow">${storageLabel(id)}${wish.includes(id) && !(routed || []).includes(id) ? html` <span class="meta">(chosen on the machine itself)</span>` : ""}</span><span class="meta">${where(id)}</span></div>`; })}
           ${(c.offsite || []).length ? "" : html`<p class="hint">Not offsite: no storage is chosen for this machine.</p>`}
           <button class="linkbtn" data-act="edit" data-card="where">Change storages</button>`;
       }
@@ -223,7 +233,7 @@
         }) : html`<p class="hint">No offsite storage exists yet. <a href="#/storage/new">Add one</a>.</p>`}
         <p class="hint">Unticking a storage stops new copies. Backups already there stay until you delete them.</p>
         <div class="actions"><button class="btn pri" data-act="save-where">Save</button><button class="btn" data-act="cancel-edit">Cancel</button></div>
-        <p class="msg" id="whereMsg"></p></div>`;
+        <p class="msg" id="whereMsg"></p><div id="whereAsk"></div></div>`;
     }
 
     // ----- What -----

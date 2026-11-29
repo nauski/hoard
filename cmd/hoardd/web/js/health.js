@@ -13,7 +13,25 @@
 //      mirror job for a machine, the server-backup job for a folder set)
 //      succeeded and ended no longer ago than the source's overdue limit
 //      (stale_after, per host override; 36 hours when the config gives none);
+//      and, for a MACHINE, that copy covers a backup of it (rule below);
 //   4. no open problem of any class exists.
+//
+// The offsite rule for a machine (the server records ONE mirror result per
+// storage, not which machines it carried; the status has no time at which a
+// machine was assigned to a storage, so that condition cannot be checked):
+//   - copyState "ok":        the successful copy ended at or after the machine's
+//                            newest backup (last_snapshot);
+//   - "pending":             the newest backup is newer than the copy, but an older
+//                            backup of the machine (the snapshot list, `snaps`) is
+//                            older than the copy, so SOME backup is covered; the
+//                            headline stays reassuring, the line under it says
+//                            "<n> backups made since the last copy go offsite at <time>";
+//   - "uncovered":           every backup is newer than the copy: the machine is
+//                            NOT offsite yet (amber problem, no reassuring headline);
+//   - "unknown":             the snapshot list is not known: not reassuring either;
+//   - "failed" / "old":      the last copy failed / ended longer ago than the limit (red);
+//   - "never":               no copy ever finished (amber, as before).
+// Folder sets are backed up straight to their storages, so their job result is enough.
 // Otherwise the headline names the most serious class: "<n> backups have a
 // problem" counts the sources with a red problem (a failed or overdue backup, a
 // copy that is out of date), each once; with none, "<n> things need a look"
@@ -63,13 +81,44 @@ const Health = (function () {
     });
   }
 
-  // Did this source's copy to this storage succeed recently? "ok" | "never" | "old" | "failed"
-  function copyState(c, id, st, cfg, now) {
+  // Did this source's copy to this storage succeed, recently, and does it cover a backup?
+  // "ok" | "pending" | "uncovered" | "unknown" | "never" | "old" | "failed" (rule at the top).
+  // snaps: optional {host: [snapshot times]}.
+  function copyState(c, id, st, cfg, now, snaps) {
     const j = ((st && st.jobs) || {})[copyKey(c, id)];
     if (!j) return "never";
     if (failedJob(j)) return "failed";
     if (!j.ok || zero(j.ended_at)) return "never";
-    return now - when(j.ended_at) > limitMs(cfg, c.hostname) ? "old" : "ok";
+    if (now - when(j.ended_at) > limitMs(cfg, c.hostname)) return "old";
+    if (c.kind === "server" || zero(c.last_snapshot) || when(c.last_snapshot) <= when(j.ended_at)) return "ok";
+    const ts = snaps && snaps[c.hostname];
+    if (!Array.isArray(ts)) return "unknown";
+    return ts.some(t => when(t) <= when(j.ended_at)) ? "pending" : "uncovered";
+  }
+  // backups of a machine made after its last copy to a storage (needs the snapshot list)
+  function waitingCount(c, id, st, snaps) {
+    const j = ((st && st.jobs) || {})[copyKey(c, id)], ts = snaps && snaps[c.hostname];
+    return j && Array.isArray(ts) ? ts.filter(t => when(t) > when(j.ended_at)).length : 0;
+  }
+  // machines whose newest backup is newer than a copy: the ones whose snapshot list matters
+  function needsSnaps(st, cfg, now) {
+    return sources(st).machines.filter(c => !c.stale && (c.offsite || []).some(id => ["pending", "uncovered", "unknown"].includes(copyState(c, id, st, cfg, now)))).map(c => c.hostname);
+  }
+  const nextCopy = cfg => isHHMM(((cfg && cfg.schedule) || {}).mirror) ? "at " + cfg.schedule.mirror : "at the next copy";
+  function stamp(t, now) {
+    const d = new Date(t), hm = d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+    return d.toDateString() === new Date(now).toDateString() ? hm + " today" : hm + " on " + d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+  }
+  // One plain sentence for a machine and one storage, by state ("" when there is nothing to say).
+  function copyWords(c, id, st, cfg, now, snaps) {
+    const s = copyState(c, id, st, cfg, now, snaps), l = labelOf(st, cfg, id), j = ((st && st.jobs) || {})[copyKey(c, id)];
+    if (s === "uncovered") return "Not offsite yet: its newest backup (" + stamp(c.last_snapshot, now) + ") has not been copied to " + l + "; the next copy is " + nextCopy(cfg) + ".";
+    if (s === "pending") { const n = waitingCount(c, id, st, snaps); return (n === 1 ? "1 backup" : n + " backups") + " made since the last copy to " + l + " go offsite " + nextCopy(cfg) + "."; }
+    if (s === "unknown") return "Not confirmed yet: it is not known whether a backup of it was copied to " + l + ".";
+    if (s === "never") return "No copy to " + l + " has finished yet.";
+    if (s === "failed") return "The last copy to " + l + " failed.";
+    if (s === "old") return "The last copy to " + l + " finished " + hoursAgo(now, j.ended_at) + ", longer ago than the limit of " + hoursText(limitMs(cfg, c.hostname)) + ".";
+    return "";
   }
 
   // The state of the hub box: a failed server job makes it amber or red.
@@ -98,7 +147,7 @@ const Health = (function () {
   };
 
   // One entry per open problem: {level, strong, text, href, go}. Plain strings.
-  function problems(st, cfg, now) {
+  function problems(st, cfg, now, snaps) {
     const out = [];
     let cur = ""; // the source the problem belongs to; "" for a problem of the server itself
     const add = (level, strong, text, href, go) => out.push({ level, strong, text, href, go: go || "Open →", src: cur });
@@ -145,8 +194,9 @@ const Health = (function () {
       }
       if (!c.stale && !zero(c.last_snapshot)) {
         mine.forEach(id => {
-          const s = copyState(c, id, st, cfg, now), l = labelOf(st, cfg, id);
+          const s = copyState(c, id, st, cfg, now, snaps), l = labelOf(st, cfg, id);
           if (s === "never") add("warn", n + " has not gone offsite to " + l + " yet.", "No copy to it has finished.", page(c));
+          else if (s === "uncovered") add("warn", n + " is not offsite yet.", "Its newest backup (" + stamp(c.last_snapshot, now) + ") has not been copied to " + l + "; the next copy is " + nextCopy(cfg) + ".", page(c));
           else if (s === "old") add("bad", n + "'s copy to " + l + " is out of date.", "The last one finished " + hoursAgo(now, jobs[copyKey(c, id)].ended_at) + ", longer ago than the limit of " + hoursText(limitMs(cfg, n)) + ".", page(c));
         });
       }
@@ -172,11 +222,11 @@ const Health = (function () {
     return Math.round(s / 86400) + " days ago";
   }
 
-  // The headline. in: {status, config, history, now, statusError, statusOK}.
-  // out: {title, kind, stale, asOf, probs, total, ran, overdue, copies, copiesDiffer, established}
+  // The headline. in: {status, config, history, now, statusError, statusOK, snaps}.
+  // out: {title, kind, stale, asOf, probs, total, ran, overdue, copies, copiesDiffer, established, waiting}
   function assess(inp) {
     const st = inp.status, cfg = inp.config, now = inp.now;
-    const r = { title: "", kind: "ok", stale: false, asOf: inp.statusOK || 0, probs: [], total: 0, ran: 0, overdue: 0, copies: [], copiesDiffer: false, established: false };
+    const r = { title: "", kind: "ok", stale: false, asOf: inp.statusOK || 0, probs: [], total: 0, ran: 0, overdue: 0, copies: [], copiesDiffer: false, established: false, waiting: { n: 0, at: "" } };
     if (!st || inp.statusError) {
       r.kind = "nostatus"; r.title = "The server is not answering"; r.stale = !!st;
       return r;
@@ -186,12 +236,16 @@ const Health = (function () {
     r.total = all.length;
     r.ran = all.filter(c => !zero(c.last_snapshot) && when(c.last_snapshot) >= day).length;
     r.overdue = all.filter(c => c.stale).length;
-    r.probs = problems(st, cfg, now);
+    r.probs = problems(st, cfg, now, inp.snaps);
     r.copies = lastCopies(st, cfg);
     const ts = r.copies.filter(c => c.at).map(c => when(c.at));
     r.copiesDiffer = r.copies.some(c => !c.at) ? ts.length > 0 : ts.length > 1 && Math.max(...ts) - Math.min(...ts) > HOUR;
     const everyBacked = all.every(c => !c.stale && !zero(c.last_snapshot));
-    const everyOffsite = all.every(c => (c.offsite || []).length && c.offsite.every(id => copyState(c, id, st, cfg, now) === "ok"));
+    const states = c => (c.offsite || []).map(id => copyState(c, id, st, cfg, now, inp.snaps));
+    const everyOffsite = all.every(c => (c.offsite || []).length && states(c).every(x => x === "ok" || x === "pending"));
+    // backups of machines that wait for the next copy (reassuring: older ones are covered)
+    all.forEach(c => { const w = Math.max(0, ...(c.offsite || []).map(id => copyState(c, id, st, cfg, now, inp.snaps) === "pending" ? waitingCount(c, id, st, inp.snaps) : 0)); r.waiting.n += w; });
+    r.waiting.at = nextCopy(cfg);
     r.established = all.length > 0 && everyBacked && everyOffsite && !r.probs.length;
     const anyCopy = r.copies.some(c => c.at);
     const n = r.probs.length;
@@ -258,5 +312,5 @@ const Health = (function () {
     return out;
   }
 
-  return { assess, problems, night, lastNight, hubState, lastCopies, copyState, limitMs, sources, serverJobs };
+  return { assess, problems, night, lastNight, hubState, lastCopies, copyState, copyWords, needsSnaps, nextCopy, stamp, limitMs, sources, serverJobs };
 })();

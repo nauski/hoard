@@ -14,7 +14,7 @@ const mach = (n, o = {}) => ({ hostname: n, last_snapshot: ago(3), stale: false,
 const folder = (n, o = {}) => ({ hostname: n, kind: "server", last_snapshot: ago(3), stale: false, offsite: ["a"], schedule: "03:00", ...o });
 const good = () => ({
   status: {
-    clients: { pc: mach("pc"), docs: folder("docs") },
+    clients: { pc: mach("pc", { last_snapshot: ago(9) }), docs: folder("docs") },
     jobs: { "mirror@a": job("mirror", "a", 8, true, { bytes_added: 5 }), "server-backup:docs@a": job("server-backup:docs", "a", 7, true, { bytes_added: 7 }) },
     offsite: [{ id: "a", label: "Cloud A" }], outcomes: {}, auth_enabled: true, private_repos: true,
   },
@@ -52,6 +52,21 @@ t("status poll failing after a good load", x => { x.statusError = "the server di
 t("settings missing", x => { x.config = null; }, { title: "The settings did not load" });
 t("no password is a problem", x => { x.status.auth_enabled = false; }, { title: "1 thing needs a look", established: false });
 
+// offsite rule for machines (health.js): a copy counts only when it ended after the newest backup
+const withSnaps = (x, times) => { x.snaps = { pc: times.map(ago) }; };
+t("machine enrolled after the last copy, one backup: not offsite", x => { x.status.clients.pc.last_snapshot = ago(3); withSnaps(x, [3]); },
+  { title: "1 thing needs a look", titleNot: "Everything is backed up and offsite", established: false, probText: "pc is not offsite yet", probTextNot: "has not gone offsite", hubSource: "warn"});
+t("older covered backup and a newer one: reassuring, waits for the next copy", x => { x.status.clients.pc.last_snapshot = ago(3); withSnaps(x, [3, 20]); },
+  { title: "Everything is backed up and offsite", established: true, waiting: 1, waitingAt: "at 02:00", hubSource: "ok" });
+t("newer backup but snapshot list not known: not reassuring", x => { x.status.clients.pc.last_snapshot = ago(3); },
+  { titleNot: "Everything is backed up and offsite", established: false });
+t("copy failed: red", x => { x.status.clients.pc.last_snapshot = ago(3); withSnaps(x, [3, 20]); x.status.jobs["mirror@a"] = job("mirror", "a", 1, false); },
+  { title: "1 thing needs a look", established: false, hub: "bad" });
+t("copy older than the limit: red", x => { x.status.clients.pc.last_snapshot = ago(3); withSnaps(x, [3, 70]); x.status.jobs["mirror@a"].ended_at = ago(60); },
+  { title: "1 backup has a problem", established: false, probText: "out of date" });
+t("no copy ever: as before", x => { delete x.status.jobs["mirror@a"]; x.status.clients.pc.last_snapshot = ago(3); },
+  { title: "1 thing needs a look", established: false, probText: "has not gone offsite to Cloud A yet" });
+
 let fails = 0;
 cases.forEach(c => {
   try {
@@ -67,6 +82,9 @@ cases.forEach(c => {
     if (c.want.probTextNot) assert.ok(!r.probs.some(p => (p.strong + " " + p.text).includes(c.want.probTextNot)), "a problem mentions: " + c.want.probTextNot);
     if (c.want.sources) Object.entries(c.want.sources).forEach(([k, v]) => assert.strictEqual(r.probs.filter(p => p.src === k).length, v, "lines for " + k));
     if (c.want.firstLevel) assert.strictEqual(r.probs[0].level, c.want.firstLevel);
+    if (c.want.waiting !== undefined) assert.strictEqual(r.waiting.n, c.want.waiting);
+    if (c.want.waitingAt) assert.strictEqual(r.waiting.at, c.want.waitingAt);
+    if (c.want.hubSource) assert.strictEqual(H.copyState(x.status.clients.pc, "a", x.status, x.config, NOW, x.snaps) === "uncovered" ? "warn" : "ok", c.want.hubSource);
     if (c.want.probHref) assert.ok(r.probs.some(p => p.href === c.want.probHref));
     if (r.title !== "Everything is backed up and offsite") assert.strictEqual(r.established, false);
   } catch (e) { fails++; console.error("FAIL " + c.name + ": " + e.message); }

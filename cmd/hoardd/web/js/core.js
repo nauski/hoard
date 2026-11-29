@@ -282,7 +282,7 @@ function failedStorages(c, st) {
     return j && !j.ok && j.message !== "cancelled";
   });
 }
-function sourceState(c, st) {
+function sourceState(c, st, snaps) {
   if (c.stale) return { state: "bad", why: "overdue" };
   if (c.kind === "server") {
     if (failedStorages(c, st).length) return { state: "bad", why: "last backup failed" };
@@ -296,6 +296,8 @@ function sourceState(c, st) {
   if (c.management_off) return { state: "warn", why: "ignores the settings saved here" };
   if (!(c.offsite || []).length) return { state: "warn", why: c.kind === "server" ? "off: no storage ticked" : "not offsite" };
   if (c.kind !== "server" && st && st.private_repos && !c.own_repo) return { state: "warn", why: "needs enrolling again" };
+  // a machine is not offsite until a copy made after its newest backup exists (rule in health.js)
+  if (c.kind !== "server" && typeof Health !== "undefined" && (c.offsite || []).some(id => Health.copyState(c, id, st, null, Date.now(), snaps) === "uncovered")) return { state: "warn", why: "not offsite yet" };
   return { state: "ok", why: "" };
 }
 function storageState(id, st) {
