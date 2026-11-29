@@ -145,12 +145,14 @@
     return out;
   }
 
+  // Only a job with a live view (mirror, check, server backup) has a cancel function on the server; a machine's run is stopped through its agent.
+  const canStop = item => item.kind === "client" || !!item.view;
   function headHTML(item, cfg) {
     const paused = item.kind === "client" && item.live && item.live.paused;
     return html`<div><div class="cap">Running now</div><h1 class="title">${item.words}</h1>
       <p class="lead">${[startedWhy(item, cfg), doesWhat(item)].filter(Boolean).join(" ")}</p></div>
       <div class="actions">${isMachineBackup(item) ? html`<button type="button" class="btn" data-act="${paused ? "resume" : "pause"}" data-host="${item.host}">${paused ? "Resume" : "Pause"}</button>` : ""}
-      <button type="button" class="btn danger" data-act="stop" data-key="${item.key}">${stopKind(item) === "sent" ? "Stop this backup" : "Stop this job"}</button></div>`;
+      ${canStop(item) ? html`<button type="button" class="btn danger" data-act="stop" data-key="${item.key}">${stopKind(item) === "sent" ? "Stop this backup" : "Stop this job"}</button>` : html`<p class="hint">This job cannot be stopped from here; it finishes on its own.</p>`}</div>`;
   }
   function statsHTML(item) {
     return html`${counters(item).map(x => html`<div><div class="stat-num">${x.num}</div><div class="stat-lbl">${x.lbl}</div></div>`)}`;
@@ -348,7 +350,7 @@
     // card that goes away takes its confirmation and its flags with it.
     v.act("stop", async el => {
       const key = el.dataset.key, item = itemOf(key), card = cardOf($("#acRun"), key), st = state.cards.get(key);
-      if (!item || !card || !st || st.asking || st.stopping) return;
+      if (!item || !card || !st || st.asking || st.stopping || !canStop(item)) return;
       const ask = $(".ask", card), msg = $("[data-msg]", card);
       st.asking = true;
       const yes = await askConfirm(ask, { text: stopText(item), yes: "Stop it", danger: true });
@@ -365,7 +367,12 @@
         if (item.kind === "server") await postJSON("/api/actions/cancel");
         else await postJSON("/api/clients/control", { host: item.host, action: "cancel" });
         note = [item.kind === "server" ? "Stop requested. The job ends within a few seconds." : "Stop requested. The machine stops at its next check-in, within a few seconds.", "ok"];
-      } catch (e) { note = e.status === 409 ? ["It had already finished.", ""] : ["Not stopped: " + why(e), "err"]; }
+      } catch (e) {
+        if (e.status === 409) { // the server had nothing to stop: look again before saying why
+          await refreshStatus();
+          note = itemOf(key) ? ["The server could not stop it. It is still running.", "err"] : ["It had already finished.", ""];
+        } else note = ["Not stopped: " + why(e), "err"];
+      }
       st.stopping = false;
       if (card.isConnected) flash(msg, note[0], note[1]); // the message belongs to this run and goes with its card
       await refreshStatus();
