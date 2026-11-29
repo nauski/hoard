@@ -84,21 +84,25 @@ const Health = (function () {
   // Did this source's copy to this storage succeed, recently, and does it cover a backup?
   // "ok" | "pending" | "uncovered" | "unknown" | "never" | "old" | "failed" (rule at the top).
   // snaps: optional {host: [snapshot times]}.
+  // A copy carries only the backups that existed when it STARTED, so that is the
+  // moment a backup must precede to count as copied (the end time would also
+  // clear a backup finished while the copy was running).
+  function copyFrom(j) { return zero(j.started_at) ? 0 : when(j.started_at); }
   function copyState(c, id, st, cfg, now, snaps) {
     const j = ((st && st.jobs) || {})[copyKey(c, id)];
     if (!j) return "never";
     if (failedJob(j)) return "failed";
     if (!j.ok || zero(j.ended_at)) return "never";
     if (now - when(j.ended_at) > limitMs(cfg, c.hostname)) return "old";
-    if (c.kind === "server" || zero(c.last_snapshot) || when(c.last_snapshot) <= when(j.ended_at)) return "ok";
+    if (c.kind === "server" || zero(c.last_snapshot) || when(c.last_snapshot) <= copyFrom(j)) return "ok";
     const ts = snaps && snaps[c.hostname];
     if (!Array.isArray(ts)) return "unknown";
-    return ts.some(t => when(t) <= when(j.ended_at)) ? "pending" : "uncovered";
+    return ts.some(t => when(t) <= copyFrom(j)) ? "pending" : "uncovered";
   }
   // backups of a machine made after its last copy to a storage (needs the snapshot list)
   function waitingCount(c, id, st, snaps) {
     const j = ((st && st.jobs) || {})[copyKey(c, id)], ts = snaps && snaps[c.hostname];
-    return j && Array.isArray(ts) ? ts.filter(t => when(t) > when(j.ended_at)).length : 0;
+    return j && Array.isArray(ts) ? ts.filter(t => when(t) > copyFrom(j)).length : 0;
   }
   // machines whose newest backup is newer than a copy: the ones whose snapshot list matters
   function needsSnaps(st, cfg, now) {

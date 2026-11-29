@@ -120,6 +120,16 @@ const stCases = [["/home/a/b.txt", "/home/a/b.txt"], ["a\u202Eexe.txt", "a\u27e8
   ["a\u2028b", "a\u27e8U+2028\u27e9b"], ["a\tb", "a\u27e8U+0009\u27e9b"], [null, ""], [undefined, ""], ["x\u0085\u2067", "x\u27e8U+0085\u27e9\u27e8U+2067\u27e9"]];
 stCases.forEach(([i, want], k) => { const got = showText(i); if (got !== want) { fails++; console.error("FAIL showText #" + k + ": " + JSON.stringify(got)); } });
 
-const total = cases.length + lnCases.length + 3 + stCases.length;
+// A backup that finished while the copy was running was not carried by it:
+// copy 5 h..3 h ago, backup 4 h ago -> not "ok"; backup 6 h ago -> "ok".
+{
+  const st = h => ({ jobs: { "mirror@a": job("mirror", "a", 3, true, { started_at: ago(5) }) } });
+  const m = h => ({ hostname: "pc", last_snapshot: ago(h) });
+  const during = H.copyState(m(4), "a", st(), {}, NOW, { pc: [ago(4)] });
+  const before = H.copyState(m(6), "a", st(), {}, NOW, { pc: [ago(6)] });
+  if (during === "ok" || before !== "ok") { fails++; console.error("FAIL copy start rule: during=" + during + " before=" + before); }
+}
+
+const total = cases.length + lnCases.length + 3 + stCases.length + 1;
 if (fails) { console.error(fails + " of " + total + " checks failed"); process.exit(1); }
 console.log("ok " + total + " checks");
