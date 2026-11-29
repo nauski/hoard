@@ -40,6 +40,17 @@ type Config struct {
 	// an entry goes to every Default storage; an empty list means none.
 	Routing map[string][]string `json:"routing,omitempty"`
 
+	// ServerFolders are named folder sets of this server itself, backed up
+	// straight to offsite storages under the set's name as host.
+	ServerFolders []ServerFolders `json:"server_folders,omitempty"`
+
+	// SourceRoot is set from HOARD_SOURCE_ROOT at every start (never
+	// persisted, not editable in the dashboard). Every folder-set path must
+	// lie inside it and the folder browser starts there. It is a security
+	// boundary: whoever can log in to the dashboard can read every file under
+	// it. Empty disables folder sets.
+	SourceRoot string `json:"-"`
+
 	// Schedule controls when the recurring jobs run.
 	Schedule Schedule `json:"schedule"`
 
@@ -396,6 +407,9 @@ func (c *Config) applyEnv() {
 		c.DashboardPassword = os.Getenv("HOARD_DASHBOARD_PASSWORD")
 	}
 	c.PrivateRepos = os.Getenv("HOARD_REST_PRIVATE") == "true"
+	if v := os.Getenv("HOARD_SOURCE_ROOT"); v != "" {
+		c.SourceRoot = filepath.Clean(v)
+	}
 }
 
 // Validate checks the config for the errors that would stop Load.
