@@ -125,7 +125,7 @@ func TestMassDeletionHoldsPreviousSnapshot(t *testing.T) {
 			after = sn
 		}
 	}
-	old := s.checkAnomaly(ctx, "vm", before, after)
+	old := s.checkAnomaly(ctx, "vm", before, after, nil)
 	// The walk counts directories too, so only the size of the drop is exact.
 	if old == nil || old.FilesBefore-old.FilesAfter < 10 {
 		t.Fatalf("no-summary snapshots: anomaly = %+v, want a drop of at least 10", old)

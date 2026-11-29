@@ -186,6 +186,7 @@ func (s *Scheduler) Running() string {
 func (s *Scheduler) Run(ctx context.Context) {
 	// Refresh freshness immediately so the dashboard isn't empty on boot.
 	s.RefreshClients(ctx)
+	go s.RefreshFolders(ctx) // remote listing: never blocks the loop
 	s.maybeSampleSize(ctx)
 
 	t := time.NewTicker(time.Minute)
@@ -203,6 +204,9 @@ func (s *Scheduler) Run(ctx context.Context) {
 			}
 			// Always refresh freshness each tick (cheap: one snapshots call).
 			s.RefreshClients(ctx)
+			if now.Minute() == 0 {
+				go s.RefreshFolders(ctx)
+			}
 			s.maybeSampleSize(ctx)
 
 			if s.cfg.Load().Schedule.Mirror == hhmm {
@@ -447,7 +451,8 @@ func (s *Scheduler) Check(ctx context.Context) {
 	}
 }
 
-// RefreshClients rebuilds per-host freshness from the hot repo's snapshots,
+// RefreshClients rebuilds the freshness of every host of a hot repository (rows
+// of server folder sets are kept, see RefreshFolders),
 // fires staleness alerts for hosts past their stale window, and flags a host
 // whose newest backup lost a large share of its files (see checkAnomaly).
 func (s *Scheduler) RefreshClients(ctx context.Context) {
@@ -502,7 +507,7 @@ func (s *Scheduler) RefreshClients(ctx context.Context) {
 		// its newest snapshot moved forward.
 		if p, known := prev.Clients[host]; known && p.SnapshotID != sn.ShortID && sn.Time.After(p.LastSnapshot) {
 			if before, ok := second[host]; ok {
-				if a := s.checkAnomaly(ctx, host, before, sn); a != nil {
+				if a := s.checkAnomaly(ctx, host, before, sn, nil); a != nil {
 					c.Anomaly = a
 				}
 			}
@@ -518,21 +523,45 @@ func (s *Scheduler) RefreshClients(ctx context.Context) {
 			}
 		}
 		if c.Anomaly != nil && !c.Anomaly.Held {
-			s.hold(ctx, c.Anomaly)
+			s.hold(ctx, c.Anomaly, nil)
 		}
 		latest[host] = c
 	}
-	s.store.SetClients(latest)
+	// Server folder sets live in the offsite storages, not in a hot repo:
+	// RefreshFolders builds their rows. Here they are only kept, with their
+	// staleness brought up to date (alerting on the transition), and rows of
+	// sets that left the config are dropped.
+	sets := cfg.ServerFolderNames()
+	for _, name := range sets {
+		c, ok := prev.Clients[name]
+		if ok && c.Storage != "" && !c.Stale && cfg.Alert.OnStale && isStale(cfg, name, c.LastSnapshot) {
+			s.alert("client backup is stale",
+				name+" has not backed up since "+c.LastSnapshot.Format(time.RFC3339))
+		}
+	}
+	s.store.UpdateClients(func(m map[string]state.Client) {
+		for h, c := range m {
+			if c.Storage == "" || !slices.Contains(sets, h) {
+				delete(m, h) // hot rows are rebuilt just below
+				continue
+			}
+			c.Stale = isStale(cfg, h, c.LastSnapshot)
+			m[h] = c
+		}
+		for h, c := range latest {
+			m[h] = c
+		}
+	})
 }
 
 // checkAnomaly compares a host's two newest snapshots and, when the file count
 // fell past the configured thresholds, alerts and returns the anomaly record.
-func (s *Scheduler) checkAnomaly(ctx context.Context, host string, before, after restic.Snapshot) *state.Anomaly {
+func (s *Scheduler) checkAnomaly(ctx context.Context, host string, before, after restic.Snapshot, repo *restic.Client) *state.Anomaly {
 	an := s.cfg.Load().Anomaly.For(host)
 	if an.Files <= 0 && an.Percent <= 0 {
 		return nil
 	}
-	fb, bb, fa, ba, err := s.snapshotCounts(ctx, before, after)
+	fb, bb, fa, ba, err := s.snapshotCounts(ctx, before, after, repo)
 	if err != nil {
 		// Never fail silently here: an unchecked backup is an unprotected one.
 		s.log.Warn("mass-deletion check skipped: cannot size snapshots", "host", host, "err", err)
@@ -564,14 +593,16 @@ func (s *Scheduler) checkAnomaly(ctx context.Context, host string, before, after
 // are always measured the same way.
 // ponytail: two tree walks per new snapshot for pre-0.17 clients; cache the
 // previous count in state if that shows up on a large host.
-func (s *Scheduler) snapshotCounts(ctx context.Context, before, after restic.Snapshot) (fb int, bb uint64, fa int, ba uint64, err error) {
+func (s *Scheduler) snapshotCounts(ctx context.Context, before, after restic.Snapshot, repo *restic.Client) (fb int, bb uint64, fa int, ba uint64, err error) {
 	if before.Summary != nil && after.Summary != nil {
 		return before.Summary.TotalFilesProcessed, before.Summary.TotalBytesProcessed,
 			after.Summary.TotalFilesProcessed, after.Summary.TotalBytesProcessed, nil
 	}
-	repo, err := s.hot.ForSnapshot(ctx, before.ID)
-	if err != nil {
-		return 0, 0, 0, 0, err
+	// repo nil: a client's snapshot, found in the hot repositories.
+	if repo == nil {
+		if repo, err = s.hot.ForSnapshot(ctx, before.ID); err != nil {
+			return 0, 0, 0, 0, err
+		}
 	}
 	sb, err := repo.SnapshotStats(ctx, before.ID)
 	if err != nil {
@@ -587,11 +618,14 @@ func (s *Scheduler) snapshotCounts(ctx context.Context, before, after restic.Sna
 // hold tags the anomaly's previous snapshot so retention keeps it. Tagging
 // needs an exclusive lock and rewrites the snapshot under a new ID; on failure
 // (e.g. a backup is running) Held stays false and the next refresh retries.
-func (s *Scheduler) hold(ctx context.Context, a *state.Anomaly) {
-	repo, err := s.hot.ForSnapshot(ctx, a.PrevID)
-	if err != nil {
-		s.log.Warn("could not hold snapshot yet, will retry", "snapshot", a.PrevID, "err", err)
-		return
+func (s *Scheduler) hold(ctx context.Context, a *state.Anomaly, repo *restic.Client) {
+	// repo nil: a client's snapshot, found in the hot repositories.
+	if repo == nil {
+		var err error
+		if repo, err = s.hot.ForSnapshot(ctx, a.PrevID); err != nil {
+			s.log.Warn("could not hold snapshot yet, will retry", "snapshot", a.PrevID, "err", err)
+			return
+		}
 	}
 	if err := repo.Tag(ctx, a.PrevID, []string{restic.TagHold}, nil); err != nil {
 		s.log.Warn("could not hold snapshot yet, will retry", "snapshot", a.PrevID, "err", err)

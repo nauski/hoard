@@ -83,6 +83,9 @@ type Client struct {
 	// stays until dismissed on the dashboard.
 	Anomaly *Anomaly `json:"anomaly,omitempty"`
 	Size    uint64   `json:"size"` // latest snapshot's logical size
+	// Storage is set only for a server folder set: the id of the offsite
+	// storage this row was read from. Empty for clients of a hot repository.
+	Storage string `json:"storage,omitempty"`
 }
 
 // Anomaly records a suspected mass deletion between two snapshots of a host.
@@ -170,6 +173,19 @@ func (s *Store) SetClients(clients map[string]Client) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.Clients = clients
+	s.save()
+}
+
+// UpdateClients edits the client freshness map in place under the lock and
+// persists. Two refreshers share the map (hot clients, server folder sets);
+// each changes only its own rows through this.
+func (s *Store) UpdateClients(fn func(map[string]Client)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Clients == nil {
+		s.Clients = map[string]Client{}
+	}
+	fn(s.Clients)
 	s.save()
 }
 
