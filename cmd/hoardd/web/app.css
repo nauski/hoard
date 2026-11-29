@@ -237,6 +237,8 @@ a.tile:hover { background: var(--hover); color: var(--fg); }
 .log .a-reading { color: var(--accent); }
 .log .a-meta { color: var(--faint); }
 .log .reading { color: var(--fg); }
+/* untrusted names and paths: never let right-to-left text reorder what is around it */
+.log div, .mono, pre.log { unicode-bidi: isolate; direction: ltr; }
 pre.log { margin: 0; max-height: 600px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* folder tree */

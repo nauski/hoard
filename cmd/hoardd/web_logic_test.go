@@ -13,7 +13,7 @@ func TestDashboardHealthLogic(t *testing.T) {
 	if err != nil {
 		t.Skip("node is not on PATH; the dashboard logic tests need it")
 	}
-	out, err := exec.Command(node, "testdata/health_test.js", "web/js/health.js").CombinedOutput()
+	out, err := exec.Command(node, "testdata/health_test.js", "web/js/health.js", "web/js/core.js").CombinedOutput()
 	if err != nil {
 		t.Fatalf("health logic: %v\n%s", err, out)
 	}

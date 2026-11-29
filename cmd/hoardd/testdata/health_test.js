@@ -85,6 +85,14 @@ if (order !== "23:30,02:00,04:00") { fails++; console.error("FAIL night order: "
 if (n.unplaced.join() !== "odd") { fails++; console.error("FAIL night unplaced: " + n.unplaced); }
 if (n.events.some(e => /undefined/.test(e.text))) { fails++; console.error("FAIL night undefined weekday"); }
 
-const total = cases.length + lnCases.length + 3;
+// showText lives in core.js: load it with a stub document (it only registers a listener)
+const cctx = vm.createContext({ document: { addEventListener() {} }, Intl, URLSearchParams, AbortSignal });
+vm.runInContext(fs.readFileSync(process.argv[3], "utf8"), cctx);
+const showText = vm.runInContext("showText", cctx);
+const stCases = [["/home/a/b.txt", "/home/a/b.txt"], ["a\u202Eexe.txt", "a\u27e8U+202E\u27e9exe.txt"], ["a\r\nb", "a\u27e8U+000D\u27e9\u27e8U+000A\u27e9b"],
+  ["a\u2028b", "a\u27e8U+2028\u27e9b"], ["a\tb", "a\u27e8U+0009\u27e9b"], [null, ""], [undefined, ""], ["x\u0085\u2067", "x\u27e8U+0085\u27e9\u27e8U+2067\u27e9"]];
+stCases.forEach(([i, want], k) => { const got = showText(i); if (got !== want) { fails++; console.error("FAIL showText #" + k + ": " + JSON.stringify(got)); } });
+
+const total = cases.length + lnCases.length + 3 + stCases.length;
 if (fails) { console.error(fails + " of " + total + " checks failed"); process.exit(1); }
 console.log("ok " + total + " checks");

@@ -14,6 +14,16 @@ const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 function esc(s) {
   return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
+// showText(s) -> string: for displaying an untrusted name or path. Replaces every C0/C1
+// control character (including \r, \n, \t), U+2028, U+2029 and every bidirectional
+// control (U+061C, U+200E, U+200F, U+202A-U+202E, U+2066-U+2069) with a visible marker
+// such as "⟨U+202E⟩". Returns "" for null/undefined. The result still goes through
+// html`` / textContent like any other string.
+function showText(s) {
+  if (s === null || s === undefined) return "";
+  return String(s).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,
+    c => "⟨U+" + c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0") + "⟩");
+}
 class Raw { constructor(s) { this.s = s; } toString() { return this.s; } }
 // raw marks constant markup written in the code. Never pass data to it.
 const raw = s => new Raw(String(s));
@@ -343,7 +353,7 @@ function storageUsage(id, capacityGB, stats, forecast) {
 // ---------- small pieces of markup ----------
 function dot(state) { return html`<span class="dot ${state || "idle"}" aria-hidden="true"></span>`; }
 function bar(pct, label, cls) {
-  const known = typeof pct === "number";
+  const known = typeof pct === "number" && isFinite(pct);
   return html`<div class="bar ${cls || ""} ${known ? "" : "unknown"}" role="img" aria-label="${label}"><span style="width:${known ? Math.max(1, Math.min(100, pct)) : 100}%"></span></div>`;
 }
 // items: [{href, text, state?, meta?, current?}]; add: {href, text} or null
