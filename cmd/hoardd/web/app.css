@@ -186,6 +186,7 @@ a.tile:hover { background: var(--hover); color: var(--fg); }
 .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
 .field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); min-width: 0; }
 .field.wide { grid-column: 1 / -1; }
+.fields.ends { align-items: end; }
 .field input, .field select, .field textarea { font: 400 14px var(--font-mono); padding: 11px 12px; border-radius: 8px;
   border: 1px solid var(--line-strong); background: var(--sunken); color: var(--fg); min-height: 44px; width: 100%; }
 .field textarea { min-height: 88px; resize: vertical; }
@@ -222,6 +223,8 @@ a.tile:hover { background: var(--hover); color: var(--fg); }
 /* settings: a short sentence under each control, the longer explanation folded away */
 .cap.spaced { margin-top: 18px; }
 .field > input, .field > select { align-self: stretch; }
+#sForm { display: flex; flex-direction: column; gap: 12px; }
+#sOver { margin-top: 6px; }
 details.more { border-radius: var(--radius); background: var(--card); padding: 0 20px; }
 details.more summary { cursor: pointer; padding: 12px 0; font-size: 14px; color: var(--muted); }
 details.more summary:hover { color: var(--fg); }
@@ -229,14 +232,15 @@ details.more[open] summary { color: var(--fg); }
 .more-body { display: flex; flex-direction: column; gap: 10px; padding-bottom: 16px; font-size: 13px; color: var(--muted); line-height: 1.55; }
 
 /* restore: version rows keep their buttons in four fixed columns, long paths wrap anywhere */
-.vrow .row .actions { display: grid; grid-template-columns: repeat(4, 118px); gap: 8px; flex: none; }
+.vrow .row .actions { display: grid; grid-template-columns: 84px 84px 152px 84px; gap: 8px; flex: none; }
+.vrow .row .grow { flex: 1 1 320px; }
 .vrow .row .actions > * { width: 100%; white-space: nowrap; padding-left: 6px; padding-right: 6px; }
 .vrow .row .actions > :first-child { grid-column: 1; }
 .vrow .row .actions > [href*="compare="] { grid-column: 2; }
 .vrow .row .actions > [data-act="restore-form"] { grid-column: 3; }
 .vrow .row .actions > [data-act="del-version"] { grid-column: 4; }
 .row .grow, .row .mono, .diff-list .mono { overflow-wrap: anywhere; min-width: 0; }
-.row > .meta { flex: none; }
+.row > .meta { min-width: 0; overflow-wrap: anywhere; }
 .diff-list { max-height: 60vh; overflow: auto; padding: 10px 12px; border-radius: 10px; background: var(--sunken); display: flex; flex-direction: column; gap: 4px; }
 
 /* progress */

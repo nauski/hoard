@@ -214,7 +214,7 @@
   // ---------- #/storage/:id ----------
   function editForm(o) {
     const s3 = isS3(o.repository) || !!o.s3_access_key_id;
-    return html`<div class="cap">Settings</div><div class="form"><div class="fields">
+    return html`<div class="cap">Settings</div><div class="form"><div class="fields ends">
       <label class="field">Name<input id="eLabel" value="${o.label}"></label>
       <label class="field">Size in GB (0 = not known, for the usage bar)<input id="eCap" inputmode="numeric" value="${o.capacity_gb || 0}"></label>
       <label class="field wide">Address<input id="eRepo" value="${o.repository}" data-change="repo" autocomplete="off"></label>
@@ -335,7 +335,7 @@
     if (!card) return;
     const head = html`<div class="card-head"><h2>Add a storage</h2><span class="hint">Step ${a.step} of 3</span></div>${stepsHTML(a.step)}`;
     if (a.step === 1) {
-      setHTML(card, html`${head}<div class="form"><div class="fields">
+      setHTML(card, html`${head}<div class="form"><div class="fields ends">
         <label class="field">Name<input id="aLabel" value="${a.label || ""}" placeholder="Offsite box"></label>
         <label class="field">Size in GB (optional, for the usage bar)<input id="aCap" inputmode="numeric" value="${a.capacity || ""}"></label>
         <label class="field wide">Address<input id="aRepo" value="${a.repo || ""}" placeholder="sftp://user@box.example:23/backups" autocomplete="off"></label>
