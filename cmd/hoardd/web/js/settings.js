@@ -17,7 +17,7 @@
     kit: "One plain-text file with everything needed to read the backups without hoard: the addresses, passwords and restore commands.",
     login: "Protects this dashboard and its whole API: browsing, downloads, deletes, settings and the recovery kit.",
   };
-  const GONE = "(no machine or folder set has this name any more)";
+  const GONE = "not among today's machines or folder sets (its earlier backups may still exist)";
 
   // ---------- reading the forms ----------
   const n = id => { const x = parseInt($("#" + id).value, 10); return isNaN(x) ? 0 : x; };
@@ -30,8 +30,8 @@
   function alertsBody() {
     const percent = n("anPercent"), hosts = {};
     $("#anHosts").value.split(",").map(x => x.trim()).filter(Boolean).forEach(x => {
-      const i = x.lastIndexOf("=");
-      if (i > 0) hosts[x.slice(0, i).trim()] = { files: parseInt(x.slice(i + 1), 10) || 0, percent };
+      const i = x.lastIndexOf("="), name = x.slice(0, i).trim(), num = x.slice(i + 1).trim();
+      if (i > 0 && name && /^\d+$/.test(num)) hosts[name] = { files: parseInt(num, 10), percent }; // checkAlerts refuses anything else before a save
     });
     return { alert: { webhook_url: $("#alWebhook").value.trim(), on_stale: $("#alOnStale").checked, on_failure: $("#alOnFailure").checked,
         failure_threshold: n("alThreshold") || 3 },
@@ -66,7 +66,7 @@
     if (n("anPercent") > 100) return "The share of files is a percent, at most 100.";
     for (const x of $("#anHosts").value.split(",").map(s => s.trim()).filter(Boolean)) {
       const i = x.lastIndexOf("=");
-      if (i <= 0 || !/^\d+$/.test(x.slice(i + 1).trim())) return "Lower limits for single machines: write each as name=number, separated by commas (for example nas=2000, laptop=500). \"" + x + "\" does not fit.";
+      if (i <= 0 || !x.slice(0, i).trim() || !/^\d+$/.test(x.slice(i + 1).trim())) return "Lower limits for single machines: write each as name=number, separated by commas (for example nas=2000, laptop=500). \"" + x + "\" does not fit.";
     }
     return "";
   }
@@ -84,6 +84,8 @@
 
   async function renderSection(v) {
     const sec = v.params.section, found = SECTIONS.find(s => s[0] === sec);
+    flying.clear(); // a confirmation left open on the previous page never settles; do not let its key block this one
+    const alive = () => !v.closed;
     if (!found) {
       setHTML(v.el, html`<div class="split">${side(sec)}<div class="page"><h1 class="title">Settings</h1><p class="lead">There is no such settings page. Choose one from the list.</p></div></div>`);
       return;
@@ -111,22 +113,31 @@
       setHTML($("#sBody"), html`<div id="sForm"></div><p class="msg" id="sMsg" role="status"></p>`);
       paint();
     };
-    const doSave = () => save(sec, cfg, c => { cfg = c; paint(); });
+    const doSave = () => save(sec, cfg, c => { cfg = c; paint(); }, alive);
     v.act("reload", () => load());
     v.act("save", guard("save", doSave));
-    v.act("preview", guard("preview", () => preview(cfg)));
+    v.act("preview", guard("preview", () => preview(cfg, alive)));
+    v.on("status", () => { if (!v.closed && !$("#sOver [data-ask]")) paintOver(cfg, sec, false); }); // the status tells which names still exist
+    v.act("webhook-show", el => {
+      const i = $("#alWebhook"), shown = i.type === "text";
+      i.type = shown ? "password" : "text";
+      el.textContent = shown ? "Show" : "Hide";
+      el.setAttribute("aria-pressed", shown ? "false" : "true");
+    });
     v.act("test-email", guard("save", async () => {
-      if (!await doSave()) return;
+      if (!await doSave() || v.closed) return;
       say($("#sMsg"), "Sending…");
       try {
         const j = await postJSON("/api/config/test-email", undefined, { timeout: 0 });
+        if (v.closed) return;
         if (j && j.ok) say($("#sMsg"), "Sent. Check the inbox of " + cfg.smtp.to + ".", "ok");
         else say($("#sMsg"), "Not sent: " + ((j && j.error) || "no reason given") + ". Check the mail server, port, user name and password, then try again.", "err");
-      } catch (e) { say($("#sMsg"), "Not sent: " + e.message, "err"); }
+      } catch (e) { if (!v.closed) say($("#sMsg"), "Not sent: " + e.message, "err"); }
     }));
     v.change("night", () => night(cfg));
     v.act("kit-download", guard("kit", async () => {
       const yes = await askConfirm($("#kitAsk"), { text: "The recovery kit contains your repository passwords and storage secrets in plain text. Store it in a password manager. Never share it. Anyone with this file can read or delete your backups. Download now?", yes: "Download", danger: true });
+      if (v.closed) return;
       setHTML($("#kitAsk"), html``);
       if (yes) location.href = "/api/recovery-kit";
     }));
@@ -135,36 +146,42 @@
       try {
         cfg = await postJSON("/api/config/ack-kit");
         refreshStatus();
+        if (v.closed) return;
         paint();
         say($("#sMsg"), "Noted. The kit no longer shows as out of date.", "ok");
-      } catch (e) { say($("#sMsg"), "Not noted: " + e.message, "err"); }
+      } catch (e) { if (!v.closed) say($("#sMsg"), "Not noted: " + e.message, "err"); }
     }));
     v.act("drop-override", el => guard("drop", async () => {
       const host = el.dataset.host, row = el.closest(".row");
       const isKeep = sec === "keep", key = isKeep ? "retention" : "schedule", field = isKeep ? "hosts" : "stale_after_hosts";
-      const yes = await askConfirm(row, { text: "Remove the entry for " + host + "? No machine or folder set has this name any more, so no backup is affected.", yes: "Remove it", danger: true });
-      if (!yes) return paintOver(cfg, sec);
+      const yes = await askConfirm(row, isKeep
+        ? { text: "Remove the keep rule of " + host + "? Backups stored under " + host + " will follow the general rule from the next clean-up. If that rule keeps fewer backups, older ones of " + host + " are removed then.", yes: "Remove it", danger: true }
+        : { text: "Remove the overdue limit of " + host + "? Only the overdue warning for " + host + " changes; no backup is touched.", yes: "Remove it" });
+      if (v.closed) return;
+      if (!yes) return paintOver(cfg, sec, true);
       try {
         const fresh = await getConfig();
-        if (!(fresh[key][field] || {})[host]) { cfg = fresh; paintOver(cfg, sec); return say($("#sMsg"), "That entry was already gone; nothing was changed.", "err"); }
+        if (v.closed) return;
+        if (!(fresh[key][field] || {})[host]) { cfg = fresh; paintOver(cfg, sec, true); return say($("#sMsg"), "That entry was already gone; nothing was changed.", "err"); }
         const map = Object.assign({}, fresh[key][field]);
         delete map[host];
         cfg = await postJSON("/api/config", { [key]: Object.assign({}, fresh[key], { [field]: map }) });
-        paintOver(cfg, sec);
+        if (v.closed) return;
+        paintOver(cfg, sec, true);
         say($("#sMsg"), "Removed.", "ok");
-      } catch (e) { paintOver(cfg, sec); say($("#sMsg"), "Not removed: " + e.message, "err"); }
+      } catch (e) { if (v.closed) return; paintOver(cfg, sec, true); say($("#sMsg"), "Not removed: " + e.message, "err"); }
     })());
     await load();
   }
 
-  function paintOver(cfg, sec) {
+  function paintOver(cfg, sec, force) {
     const el = $("#sOver");
     if (!el || !cfg) return;
-    setHTML(el, sec === "keep" ? overrides(cfg, cfg.retention.hosts, r => keepSentence(r)) : overrides(cfg, cfg.schedule.stale_after_hosts, d => "Overdue after " + shortDur(d) + "."));
+    (force ? setHTML : setHTMLIfChanged)(el, sec === "keep" ? overrides(cfg, cfg.retention.hosts, r => keepSentence(r)) : overrides(cfg, cfg.schedule.stale_after_hosts, d => "Overdue after " + shortDur(d) + "."));
   }
 
   // Saves the page's own section. Returns true when it was saved. onSaved(newConfig) repaints.
-  async function save(sec, cfg, onSaved) {
+  async function save(sec, cfg, onSaved, alive) {
     const msg = $("#sMsg");
     if (!cfg) return say(msg, "Not saved: the settings did not load. Reload the page.", "err"), false;
     let bad = "";
@@ -177,13 +194,24 @@
     say(msg, "Saving…");
     try {
       const fresh = await getConfig(); // the section as the server has it right now
+      if (!alive()) return false;
+      if (sec === "schedule" && parseDur($("#scStale").value) === 0 && parseDur(fresh.schedule.stale_after) > 0) {
+        say(msg, "");
+        const yes = await askConfirm($("#scAsk"), { text: "\"Overdue after\" is " + shortDur(fresh.schedule.stale_after) + " now. Saved empty, no machine or folder set is ever marked overdue or alerted, except those with their own limit. Save it empty?", yes: "Save it empty" });
+        if (!alive()) return false;
+        setHTML($("#scAsk"), html``);
+        if (!yes) return say(msg, "Not saved: \"Overdue after\" was left as it was.", "err"), false;
+        say(msg, "Saving…");
+      }
       const body = sec === "login" ? { dashboard_password: $("#lgPw").value } : { keep: keepBody, schedule: scheduleBody, alerts: alertsBody }[sec](fresh);
       const next = await postJSON("/api/config", body, { timeout: 0 });
+      if (!alive()) return false;
       onSaved(next);
       say($("#sMsg"), sec === "login" ? "Saved. The browser asks for it from now on (any user name)."
         : "Saved." + (sec === "keep" ? " Nothing was removed yet: old backups are cleared with the next copy offsite." : ""), "ok");
       return true;
     } catch (e) {
+      if (!alive()) return false;
       say(msg, "Not saved: " + e.message + (e.network ? ". Nothing was changed; try again when the server answers." : ""), "err");
       return false;
     }
@@ -192,16 +220,19 @@
   // ---------- small pieces ----------
   const field = (id, label, val, extra) => html`<label class="field">${label}<input id="${id}" value="${val}" ${raw(extra || "")}></label>`;
   const numField = (id, label, val) => html`<label class="field">${label}<input id="${id}" inputmode="numeric" value="${val || 0}"></label>`;
+  // Which of the names still exist is told by the status; until it is known no name is called gone and nothing can be removed.
   function overrides(cfg, map, text) {
     const known = !!S.status, st = (S.status && S.status.clients) || {};
     const folders = (cfg.server_folders || []).map(f => f.name);
     const names = Object.keys(map || {}).sort();
     if (!names.length) return html`<p class="hint">No machine or folder set has its own rule.</p>`;
-    return html`<div class="rows">${names.map(h => {
+    const check = known ? "" : S.statusError ? "Could not check which of these still exist: " + S.statusError : "Checking which of these still exist…";
+    return html`${check ? html`<p class="hint">${check}</p>` : ""}<div class="rows">${names.map(h => {
       const isFolder = folders.includes(h), exists = isFolder || Object.values(st).some(c => c.hostname === h && c.kind !== "server");
-      return html`<div class="row"><span class="grow">${exists ? html`<a href="${link(isFolder ? "folders" : "machines", h)}">${h}</a>` : html`<span class="mono">${h}</span> <span class="meta">${GONE}</span>`}
-        <span class="meta">${isFolder ? "folder set" : exists ? "machine" : ""}</span><br>${text(map[h])}</span>
-        ${!exists && known ? html`<button class="btn small danger" data-act="drop-override" data-host="${h}">Remove</button>` : ""}</div>`;
+      const gone = known && !exists;
+      return html`<div class="row"><span class="grow">${known && exists ? html`<a href="${link(isFolder ? "folders" : "machines", h)}">${h}</a>` : html`<span class="mono">${h}</span>`}${gone ? html` <span class="meta">${GONE}</span>` : ""}
+        <span class="meta">${known ? (isFolder ? "folder set" : exists ? "machine" : "") : ""}</span><br>${text(map[h])}</span>
+        ${gone ? html`<button class="btn small danger" data-act="drop-override" data-host="${h}">Remove</button>` : ""}</div>`;
     })}</div>`;
   }
 
@@ -216,7 +247,7 @@
         ${f("kWeekly", "Weekly", r.keep_weekly, "Keep one backup for each of the last N weeks.")}
         ${f("kMonthly", "Monthly", r.keep_monthly, "Keep one backup for each of the last N months.")}
         ${f("kYearly", "Yearly", r.keep_yearly, "Keep one backup for each of the last N years.")}
-        <label class="field">Everything within<input id="kWithin" value="${r.keep_within || ""}" placeholder="48h"><span class="hint">Keep every backup newer than this, for example 48h, 7d or 1y6m. Empty = off.</span></label></div>
+        <label class="field">Everything within<input id="kWithin" value="${r.keep_within || ""}" placeholder="48h"><span class="hint">Keeps every backup made within this long before the machine's newest backup, not before today: with 7d, a machine whose newest backup is from 1 March keeps everything from 22 February on, even if it never backs up again. Written as 48h, 7d or 1y6m. Empty = off.</span></label></div>
       <p class="hint">A backup is kept when any of these rules wants it. All zero and empty: every backup is kept.</p>
       <label class="check"><input type="checkbox" id="kHot"${r.apply_to_hot ? raw(" checked") : ""}><span>Also remove old backups from the copy on this server</span></label>
       <p class="hint">Off: every backup stays on this server and the rules apply offsite only. On: the next copy offsite removes what the rules no longer need here as well (Preview shows it).</p>
@@ -226,15 +257,17 @@
       <div class="actions"><button class="btn pri" data-act="save">Save</button><button class="btn" data-act="preview">Preview what would be removed</button></div>
       <div id="sPreview" role="status"></div></div></div>`;
   }
-  async function preview(cfg) {
+  async function preview(cfg, alive) {
     const out = $("#sPreview"), bad = checkKeep();
     if (!cfg) return say($("#sMsg"), "The settings did not load, so there is nothing to preview. Reload the page.", "err");
     if (bad) return setHTML(out, html`<p class="msg err">${bad}</p>`);
     setHTML(out, html`<p class="empty">Looking at every storage… this can take a while.</p>`);
     let j;
     try { j = await postJSON("/api/config/retention-preview", keepBody(cfg).retention, { timeout: 0 }); } catch (e) {
+      if (!alive()) return;
       return setHTML(out, html`<p class="msg err">The preview did not finish: ${e.message}. Nothing was removed. Try again.</p>`);
     }
+    if (!alive()) return;
     const byHost = list => { const m = {}; (list || []).forEach(s => { m[s.hostname] = (m[s.hostname] || 0) + 1; }); return Object.entries(m).map(([h, c]) => h + ": " + c).join(", "); };
     const lines = list => html`<div class="rows">${(list || []).slice(0, 20).map(s => html`<div class="row"><span class="mono">${s.short_id}</span><span>${s.hostname}</span><span class="meta">${fmtWhen(s.time)}</span></div>`)}
       ${(list || []).length > 20 ? html`<div class="row"><span class="meta">and ${(list || []).length - 20} more</span></div>` : ""}</div>`;
@@ -262,12 +295,12 @@
         <label class="field">Integrity check on<select id="scWeekday" data-change="night"><option value=""${wd === null || wd === undefined ? raw(" selected") : ""}>every day</option>
           ${DAYS.map((d, i) => html`<option value="${i}"${wd === i ? raw(" selected") : ""}>${d}</option>`)}</select></label>
         ${timeField("scVerify", "Test restore at", s.verify, "Restores one sampled file and checks that it comes back. Empty = off.")}
-        <label class="field">Overdue after<input id="scStale" value="${shortDur(s.stale_after)}" placeholder="26h"><span class="hint">A machine or folder set without a newer backup is marked overdue and, when alerts are on, alerted once. For example 26h.</span></label></div>
+        <label class="field">Overdue after<input id="scStale" value="${shortDur(s.stale_after)}" placeholder="26h"><span class="hint">A machine or folder set without a newer backup is marked overdue and, when "Alert when a backup is overdue" is on, alerted once. For example 26h. Leaving it empty turns the overdue warning off for every machine and folder set without its own limit (below).</span></label></div>
       <p class="hint">Times are the server's local time and must be written HH:MM; the server runs nothing at any other form.</p>
       <div><div class="cap">The night, in time order</div><div id="sNight"></div></div>
       <div><div class="cap">Different overdue limits</div><div id="sOver">${overrides(cfg, s.stale_after_hosts, d => "Overdue after " + shortDur(d) + ".")}</div>
         <p class="hint">The limit of one machine or folder set is set on its page.</p></div>
-      <div class="actions"><button class="btn pri" data-act="save">Save</button></div></div></div>`;
+      <div class="actions"><button class="btn pri" data-act="save">Save</button></div><div id="scAsk"></div></div></div>`;
   }
   // The night as the form stands now, with each folder set's own time from the config.
   function night(cfg) {
@@ -298,13 +331,17 @@
     const a = cfg.alert || {}, an = cfg.anomaly || {}, sm = cfg.smtp || {};
     const hosts = Object.entries(an.hosts || {}).map(([h, x]) => h + "=" + (x.files || 0)).join(", ");
     return html`<div class="section"><div class="card"><div class="cap">Where and when</div><div class="form">
-        <label class="field wide">Webhook address<input id="alWebhook" value="${a.webhook_url || ""}" placeholder="ntfy.sh/your-topic" autocomplete="off" spellcheck="false">
-          <span class="hint">hoard sends each alert to this address. Works with ntfy, Discord-compatible relays and most others. Empty = no webhook; saving with it empty removes the stored address.</span></label>
+        <div class="field wide"><label for="alWebhook">Webhook address</label>
+          <input id="alWebhook" type="password" value="${a.webhook_url || ""}" placeholder="ntfy.sh/your-topic" autocomplete="off" spellcheck="false">
+          <div class="actions"><button type="button" class="btn small" data-act="webhook-show" aria-pressed="false">Show</button></div>
+          <span class="hint">The address can contain a secret token, so it is hidden until you press Show. hoard sends each alert to it, and to the e-mail address below if one is set; with neither, nothing is sent. Works with ntfy, Discord-compatible relays and most others. Empty = no webhook; saving with it empty removes the stored address.</span></div>
         <label class="check"><input type="checkbox" id="alOnStale"${a.on_stale ? raw(" checked") : ""}><span>Alert when a backup is overdue</span></label>
-        <p class="hint">Sent once when a machine or folder set passes its overdue limit (see Nightly schedule).</p>
+        <p class="hint">Sent once when a machine or folder set goes past its overdue limit (see Nightly schedule), and not again until it has backed up and gone overdue again. With no limit set there, nothing is ever overdue and nothing is sent. Off: no overdue alert at all.</p>
         <label class="check"><input type="checkbox" id="alOnFailure"${a.on_failure ? raw(" checked") : ""}><span>Alert when backups keep failing</span></label>
-        <div class="fields"><label class="field">After this many failures in a row<input id="alThreshold" inputmode="numeric" value="${a.failure_threshold || 3}"><span class="hint">Failed backups of one machine or folder set before you are told. Default 3.</span></label></div>
-        <p class="hint">Some trouble is announced at once, whatever this number says: a folder set that backed up nothing, and a missing folder (a folder set's folder, or a folder the server requires of a machine).</p></div></div>
+        <p class="hint">On: a failed backup is reported once the number below is reached, and again only after a success has reset the count. Two kinds of failure are reported the first time they happen, with no counting: a folder set that backed up nothing (no files found), and a folder set whose folder is missing, lies outside the source root or is a link (the same cause is not repeated while it stays the same). Off: none of these alerts is sent.</p>
+        <div class="fields"><label class="field">After this many failures in a row<input id="alThreshold" inputmode="numeric" value="${a.failure_threshold || 3}"><span class="hint">Counts failed backups in a row of the same machine, or of the same folder set to the same storage; a success starts the count again. Applies to every failure except the two reported at once. Default 3.</span></label></div>
+        <p class="hint">Separate warning, with no switch: when a machine's latest backup lacks a folder this server requires of it, one alert is sent the first time hoard notices it, after the requirement was saved. It is sent whatever the two switches above say and cannot be turned off here.</p>
+        <p class="hint">Also never switched off here: a failed copy offsite, a failed clean-up of old backups, a failed integrity check (each time it happens), and files that vanished from a backup (unless both limits below are 0).</p></div></div>
       <div class="card"><div class="cap">Files disappeared</div><div class="form"><div class="fields">
         ${numField("anFiles", "Alert and keep the earlier backup when at least this many files disappear", an.files)}
         ${numField("anPercent", "...or this share of the files (percent)", an.percent)}
