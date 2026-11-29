@@ -101,7 +101,7 @@ can never quietly rot for months.
   **all backups** (an explicit choice, never the default), across this server *and*
   every offsite storage, with a type-to-confirm guard — and a
   **keep-rules preview** that dry-runs exactly which backups the rules would remove
-  before you save them.
+  before you save them. Since 0.37 the server refuses an agent's delete when the agent is older than 0.37, so such an agent cannot delete from its own page until it is updated (nothing is deleted); deletes and restores answer "a job is already running" instead of starting silently.
 - **Staleness & failure alerts** — webhook **or email (SMTP)**, when a client goes
   stale *or* its backups fail N times in a row (configurable threshold), plus a
   manual retry.
