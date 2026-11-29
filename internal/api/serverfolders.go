@@ -145,6 +145,17 @@ func (s *Server) repoFor(ctx context.Context, host string, ids ...string) (*rest
 	return repo, full, nil
 }
 
+// versionOf is repoFor for a request that changes a backup: host is
+// required, and for a machine too the id must name exactly one of its hot
+// snapshots; the full id comes back.
+func (s *Server) versionOf(ctx context.Context, host, id string) (*restic.Client, []string, error) {
+	if _, isSet := s.cfg.Load().ServerFolder(host); isSet {
+		return s.repoFor(ctx, host, id)
+	}
+	repo, full, err := s.sched.MachineSnapshot(ctx, host, id)
+	return repo, []string{full}, err
+}
+
 // repoStatus is the HTTP status for a repoFor error: 400 when the request
 // named a snapshot that is not a version of the folder set, else 502.
 func repoStatus(err error) int {

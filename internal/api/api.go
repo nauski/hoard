@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"log/slog"
 	"maps"
@@ -500,65 +501,79 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 type purgeRequest struct {
 	Host    string `json:"host"`
 	Path    string `json:"path"`
-	Version string `json:"version"` // optional hot snapshot id; empty = all versions
+	Version string `json:"version"` // one version: its id (full or a unique prefix)
+	All     bool   `json:"all"`     // every version: true, with no version
 }
 
-// handlePurge removes a path from either one version (if version is set) or all
-// versions of a host, across hot + offsite.
+// handlePurge removes a path from one version ("version") or from every
+// version ("all": true) of a host, across hot + offsite. It answers 202 only
+// once the job has started, 409 while another job runs, 400 for a request
+// that is not exactly one of the two or names another host's backup.
 func (s *Server) handlePurge(w http.ResponseWriter, r *http.Request) {
 	var req purgeRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Path == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing path"})
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request: " + err.Error()})
 		return
 	}
-	_, isSet := s.cfg.Load().ServerFolder(req.Host)
-	go func() {
-		var err error
-		switch {
-		case isSet && req.Version != "":
-			err = s.sched.PurgeFolderPathInVersion(context.Background(), req.Host, req.Version, req.Path)
-		case req.Version != "":
-			err = s.sched.PurgePathInVersion(context.Background(), req.Version, req.Path)
-		default: // all versions; for a folder set PurgePath skips the hot step
-			err = s.sched.PurgePath(context.Background(), req.Host, req.Path)
-		}
-		if err != nil {
-			s.log.Error("purge failed", "err", err)
-		}
-	}()
+	if req.Host == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing host"})
+		return
+	}
+	if _, err := restic.ExcludeLiteral(req.Path); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	var err error
+	switch {
+	case req.All && req.Version == "":
+		err = s.sched.StartPurgePath(ctx, req.Host, req.Path)
+	case !req.All && req.Version != "":
+		err = s.sched.StartPurgePathInVersion(ctx, req.Host, req.Version, req.Path)
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": `say which versions: "all": true for every version, or "version" for one, not both`})
+		return
+	}
+	if startFailed(w, err) {
+		return
+	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "started", "path": req.Path})
 }
 
-// handleDeleteVersion deletes one whole snapshot (hot + offsite twins).
+// startFailed answers a job that was not started: 409 while another job runs,
+// 400 for a request naming no backup of its host or an unsafe path, else 502.
+func startFailed(w http.ResponseWriter, err error) bool {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, scheduler.ErrBusy):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+	case errors.Is(err, scheduler.ErrNotVersion), errors.Is(err, restic.ErrUnsafePath):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	default:
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+	}
+	return true
+}
+
+// handleDeleteVersion deletes one whole backup of host: for a machine the hot
+// snapshot and its offsite twins, for a folder set its snapshot on the
+// storage its versions are read from. Answers as handlePurge.
 func (s *Server) handleDeleteVersion(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ID   string `json:"id"`
 		Host string `json:"host"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing snapshot id"})
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request: " + err.Error()})
 		return
 	}
-	_, isSet := s.cfg.Load().ServerFolder(req.Host)
-	if isSet { // refuse a foreign id up front; the scheduler checks again
-		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
-		defer cancel()
-		if _, _, err := s.repoFor(ctx, req.Host, req.ID); err != nil {
-			writeJSON(w, repoStatus(err), map[string]string{"error": err.Error()})
-			return
-		}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	if startFailed(w, s.sched.StartDeleteSnapshot(ctx, req.Host, req.ID)) {
+		return
 	}
-	go func() {
-		var err error
-		if isSet {
-			err = s.sched.DeleteFolderSnapshot(context.Background(), req.Host, req.ID)
-		} else {
-			err = s.sched.DeleteSnapshot(context.Background(), req.ID)
-		}
-		if err != nil {
-			s.log.Error("delete version failed", "err", err)
-		}
-	}()
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "started", "id": req.ID})
 }
 
@@ -605,7 +620,7 @@ func (s *Server) handleUntag(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	repo, ids, err := s.repoFor(ctx, req.Host, req.ID)
+	repo, ids, err := s.versionOf(ctx, req.Host, req.ID)
 	if err != nil {
 		writeJSON(w, repoStatus(err), map[string]string{"error": err.Error()})
 		return

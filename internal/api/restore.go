@@ -3,8 +3,9 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
+	"path"
+	"strings"
 	"time"
 
 	"github.com/nauski/hoard/internal/restic"
@@ -31,12 +32,13 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	if s.refuseFolderSet(w, req.Host) {
 		return
 	}
+	if msg := badTarget(req.Target); msg != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg})
+		return
+	}
 	if s.sched.Running() != "" {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "a job is already running: " + s.sched.Running()})
 		return
-	}
-	if req.Target == "" {
-		req.Target = fmt.Sprintf("/data/restore/%s-%d/", short(req.ID), time.Now().Unix())
 	}
 	if req.Overwrite == "" {
 		req.Overwrite = "always"
@@ -97,12 +99,26 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "started", "target": req.Target})
 }
 
-func mustJSON(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
-
-// short returns the first 8 chars of an id for display/paths.
-func short(id string) string {
-	if len(id) > 8 {
-		return id[:8]
+// badTarget says what is wrong with a restore target, "" when nothing: it must
+// be an absolute, clean folder path other than "/" (one trailing slash is
+// fine). Whether it can be written to is found out by the restore itself.
+func badTarget(t string) string {
+	if len(t) > 1 {
+		t = strings.TrimSuffix(t, "/")
 	}
-	return id
+	switch {
+	case t == "":
+		return "missing target folder"
+	case strings.ContainsAny(t, "\x00\n"):
+		return "the target folder holds a NUL or a line break"
+	case !path.IsAbs(t):
+		return "the target folder must be an absolute path (starting with /)"
+	case path.Clean(t) != t:
+		return "the target folder must be a plain path, without ., .. or //"
+	case t == "/":
+		return "the target folder cannot be / (restoring there would overwrite the whole server)"
+	}
+	return ""
 }
+
+func mustJSON(v any) json.RawMessage { b, _ := json.Marshal(v); return b }

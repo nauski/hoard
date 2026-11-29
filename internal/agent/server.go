@@ -308,9 +308,13 @@ func (s *Server) purge(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing path"})
 		return
 	}
-	body := map[string]string{"host": s.agent.Host(), "path": req.Path}
+	// The server wants "all versions" said explicitly; this page means it by
+	// sending no version.
+	body := map[string]any{"host": s.agent.Host(), "path": req.Path}
 	if req.Version != "" {
 		body["version"] = req.Version
+	} else {
+		body["all"] = true
 	}
 	s.delegate(w, r, "/api/purge", body)
 }
@@ -323,11 +327,12 @@ func (s *Server) deleteVersion(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing snapshot id"})
 		return
 	}
-	s.delegate(w, r, "/api/delete-version", map[string]string{"id": req.ID})
+	// The server deletes only a backup of the host named here.
+	s.delegate(w, r, "/api/delete-version", map[string]any{"host": s.agent.Host(), "id": req.ID})
 }
 
 // delegate forwards a destructive request to the hoard server's API.
-func (s *Server) delegate(w http.ResponseWriter, r *http.Request, path string, body map[string]string) {
+func (s *Server) delegate(w http.ResponseWriter, r *http.Request, path string, body map[string]any) {
 	base := s.agent.ServerBaseURL()
 	if base == "" {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "no server URL configured (set server_url)"})
