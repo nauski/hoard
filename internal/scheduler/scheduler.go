@@ -6,6 +6,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -759,14 +760,71 @@ func (s *Scheduler) maybeSampleSize(ctx context.Context) {
 }
 
 func (s *Scheduler) acquire(job string) bool {
+	_, ok := s.tryAcquire(job)
+	return ok
+}
+
+// tryAcquire takes the job lock for job, or returns the job that holds it.
+func (s *Scheduler) tryAcquire(job string) (running string, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.running != "" {
 		s.log.Warn("skip job, another running", "want", job, "running", s.running)
-		return false
+		return s.running, false
 	}
 	s.running = job
-	return true
+	return job, true
+}
+
+// ErrBusy: another job holds the job lock. The error text names it.
+var ErrBusy = errors.New("a job is already running")
+
+// A prep checks a request with the job lock held and returns its work.
+type (
+	prep func(context.Context) (work, error)
+	work func(context.Context) error
+)
+
+// admit takes the job lock for job and runs prep with it held, so what prep
+// checked cannot change before the work runs. With wait the work runs here
+// and its error is returned. Otherwise it runs in a new goroutine that keeps
+// the lock until it ends, and nil means it has started. The lock is released
+// on every path: when prep refuses or panics, and when the work ends or
+// panics (a panic in the background is recorded as a failed job).
+func (s *Scheduler) admit(ctx context.Context, job string, wait bool, p prep) error {
+	if running, ok := s.tryAcquire(job); !ok {
+		return fmt.Errorf("%w: %s", ErrBusy, running)
+	}
+	handed := false
+	defer func() {
+		if !handed {
+			s.release()
+		}
+	}()
+	w, err := p(ctx)
+	if err != nil {
+		return err
+	}
+	if wait {
+		return w(ctx)
+	}
+	handed = true
+	go func() {
+		start := time.Now()
+		defer s.release()
+		defer func() {
+			if r := recover(); r != nil {
+				msg := fmt.Sprintf("%s stopped by an internal error: %v", job, r)
+				s.log.Error(msg)
+				s.store.RecordJob(state.JobResult{Job: job, StartedAt: start, EndedAt: time.Now(), Message: msg})
+				s.alert(job+" failed", msg)
+			}
+		}()
+		if err := w(context.Background()); err != nil {
+			s.log.Error(job+" failed", "err", err)
+		}
+	}()
+	return nil
 }
 
 func (s *Scheduler) release() {

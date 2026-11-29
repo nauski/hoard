@@ -180,7 +180,7 @@ func TestDeleteSnapshotFailsWhenStorageListingFails(t *testing.T) {
 	t.Setenv("TWIN", "1")
 	t.Setenv("FAIL_SNAP_REPO", "/a")
 	s, lines := fakeRestic(t, "a", "b")
-	if err := s.DeleteSnapshot(context.Background(), "a1"); err == nil {
+	if err := s.DeleteSnapshot(context.Background(), "h1", "a1"); err == nil {
 		t.Fatal("want an error when a storage could not be reached")
 	}
 	if !slices.ContainsFunc(lines(), func(l string) bool { return strings.HasPrefix(l, "/b ") && strings.Contains(l, " forget ") }) {
@@ -196,7 +196,7 @@ func TestPurgeInVersionReportsFailedStorage(t *testing.T) {
 	t.Setenv("TWIN", "1")
 	t.Setenv("FAIL_REPO", "/a")
 	s, lines := fakeRestic(t, "a", "b")
-	if err := s.PurgePathInVersion(context.Background(), "a1", "/secret"); err == nil {
+	if err := s.PurgePathInVersion(context.Background(), "h1", "a1", "/secret"); err == nil {
 		t.Fatal("want an error when a rewrite failed")
 	}
 	if !slices.ContainsFunc(lines(), func(l string) bool { return strings.HasPrefix(l, "/b ") && strings.Contains(l, " rewrite ") }) {

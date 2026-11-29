@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nauski/hoard/internal/restic"
 	"github.com/nauski/hoard/internal/state"
 )
 
@@ -15,16 +16,30 @@ import (
 // deletion stick: purging only offsite would let the next mirror re-copy the
 // path from hot; purging only hot would leave the data occupying the storage. Serialized against the
 // scheduler's other jobs. For a folder set of this server (no hot copy) only the
-// offsite storages are rewritten.
+// offsite storages are rewritten. StartPurgePath is the same in the background.
 func (s *Scheduler) PurgePath(ctx context.Context, host, targetPath string) error {
-	if strings.TrimSpace(targetPath) == "" {
-		return fmt.Errorf("empty path")
-	}
-	if !s.acquire("purge") {
-		return fmt.Errorf("busy: %s is running", s.Running())
-	}
-	defer s.release()
+	return s.admit(ctx, "purge", true, s.prepPurgePath(host, targetPath))
+}
 
+// StartPurgePath starts PurgePath in the background. nil means it has
+// started; it holds the job lock until it ends. ErrBusy: another job runs.
+func (s *Scheduler) StartPurgePath(ctx context.Context, host, targetPath string) error {
+	return s.admit(ctx, "purge", false, s.prepPurgePath(host, targetPath))
+}
+
+func (s *Scheduler) prepPurgePath(host, targetPath string) prep {
+	return func(context.Context) (work, error) {
+		if host == "" {
+			return nil, notVersion("missing host")
+		}
+		if _, err := restic.ExcludeLiteral(targetPath); err != nil {
+			return nil, err
+		}
+		return func(ctx context.Context) error { return s.purgePath(ctx, host, targetPath) }, nil
+	}
+}
+
+func (s *Scheduler) purgePath(ctx context.Context, host, targetPath string) error {
 	start := time.Now()
 	var b strings.Builder
 	run := func(name string, fn func() (string, error)) error {
@@ -75,38 +90,46 @@ func (s *Scheduler) PurgePath(ctx context.Context, host, targetPath string) erro
 	return err
 }
 
-// PurgePathInVersion removes targetPath from a single version (hotSnapID) and
-// its twin on every offsite storage, then prunes them. Use this for "delete from this version only";
-// PurgePath is the "all versions" variant.
-func (s *Scheduler) PurgePathInVersion(ctx context.Context, hotSnapID, targetPath string) error {
-	if strings.TrimSpace(targetPath) == "" || hotSnapID == "" {
-		return fmt.Errorf("missing version or path")
-	}
-	if !s.acquire("purge") {
-		return fmt.Errorf("busy: %s is running", s.Running())
-	}
-	defer s.release()
+// PurgePathInVersion removes targetPath from one version (snapID, a full id or
+// a prefix of exactly one) of host: for a machine the hot snapshot and its
+// twin on every offsite storage, for a folder set the snapshot on the
+// storage its versions are read from; then prunes them. The id must name a
+// backup of host (ErrNotVersion otherwise). PurgePath is the "all versions"
+// variant; StartPurgePathInVersion is this in the background.
+func (s *Scheduler) PurgePathInVersion(ctx context.Context, host, snapID, targetPath string) error {
+	return s.admit(ctx, "purge", true, s.prepPurgeVersion(host, snapID, targetPath))
+}
 
+// StartPurgePathInVersion starts PurgePathInVersion in the background once
+// the id is resolved; nil means it has started.
+func (s *Scheduler) StartPurgePathInVersion(ctx context.Context, host, snapID, targetPath string) error {
+	return s.admit(ctx, "purge", false, s.prepPurgeVersion(host, snapID, targetPath))
+}
+
+func (s *Scheduler) prepPurgeVersion(host, snapID, targetPath string) prep {
+	return func(ctx context.Context) (work, error) {
+		if _, err := restic.ExcludeLiteral(targetPath); err != nil {
+			return nil, err
+		}
+		if _, isSet := s.cfg.Load().ServerFolder(host); isSet {
+			repo, o, sn, err := s.folderVersion(ctx, host, snapID)
+			if err != nil {
+				return nil, err
+			}
+			return func(ctx context.Context) error { return s.purgeFolderVersion(ctx, host, repo, o, sn, targetPath) }, nil
+		}
+		repo, sn, err := s.machineVersion(ctx, host, snapID)
+		if err != nil {
+			return nil, err
+		}
+		return func(ctx context.Context) error { return s.purgeHotVersion(ctx, repo, sn, targetPath) }, nil
+	}
+}
+
+func (s *Scheduler) purgeHotVersion(ctx context.Context, hotRepo *restic.Client, sn restic.Snapshot, targetPath string) error {
 	start := time.Now()
 	var b strings.Builder
-
-	// Look up host+time to find the offsite twin.
-	hotSnaps, err := s.hot.Snapshots(ctx)
-	if err != nil {
-		return s.finishPurge(start, "", err, "list hot snapshots failed")
-	}
-	hotRepo, err := s.hot.ForSnapshot(ctx, hotSnapID)
-	if err != nil {
-		return s.finishPurge(start, "", err, "snapshot not found")
-	}
-	var host string
-	var when time.Time
-	for _, sn := range hotSnaps {
-		if strings.HasPrefix(sn.ID, hotSnapID) || sn.ShortID == hotSnapID {
-			host, when = sn.Hostname, sn.Time
-			break
-		}
-	}
+	hotSnapID, host, when := sn.ID, sn.Hostname, sn.Time
 
 	_ = hotRepo.Unlock(ctx)
 	out, err := hotRepo.RewriteExcludePathSnap(ctx, hotSnapID, targetPath)
@@ -147,45 +170,52 @@ func (s *Scheduler) PurgePathInVersion(ctx context.Context, hotSnapID, targetPat
 	}
 
 	err = s.finishPurge(start, b.String(), failedErr(failed),
-		doneMsg(failed, fmt.Sprintf("removed %q from version %s (hot + offsite twins)", targetPath, hotSnapID)))
+		doneMsg(failed, fmt.Sprintf("removed %q from version %s of %s (hot + offsite twins)", targetPath, sn.ShortID, host)))
 	s.RefreshClients(ctx)
 	return err
 }
 
-// DeleteSnapshot deletes one whole version. It removes the hot snapshot by ID
-// and the matching offsite snapshot (same host + timestamp, which restic copy
-// preserves), then prunes both.
-func (s *Scheduler) DeleteSnapshot(ctx context.Context, hotSnapID string) error {
-	if !s.acquire("delete-version") {
-		return fmt.Errorf("busy: %s is running", s.Running())
-	}
-	defer s.release()
+// DeleteSnapshot deletes one whole version (snapID, a full id or a prefix of
+// exactly one) of host. For a machine it removes the hot snapshot and the
+// matching offsite snapshot (same host + timestamp, which restic copy
+// preserves); for a folder set the snapshot on the storage its versions are
+// read from (see DeleteFolderSnapshot). Then it prunes. The id must name a
+// backup of host (ErrNotVersion otherwise).
+func (s *Scheduler) DeleteSnapshot(ctx context.Context, host, snapID string) error {
+	return s.admit(ctx, "delete-version", true, s.prepDelete(host, snapID))
+}
 
+// StartDeleteSnapshot starts DeleteSnapshot in the background once the id is
+// resolved; nil means it has started.
+func (s *Scheduler) StartDeleteSnapshot(ctx context.Context, host, snapID string) error {
+	return s.admit(ctx, "delete-version", false, s.prepDelete(host, snapID))
+}
+
+func (s *Scheduler) prepDelete(host, snapID string) prep {
+	return func(ctx context.Context) (work, error) {
+		if _, isSet := s.cfg.Load().ServerFolder(host); isSet {
+			repo, o, sn, err := s.folderVersion(ctx, host, snapID)
+			if err != nil {
+				return nil, err
+			}
+			return func(ctx context.Context) error { return s.deleteFolderVersion(ctx, host, repo, o, sn) }, nil
+		}
+		repo, sn, err := s.machineVersion(ctx, host, snapID)
+		if err != nil {
+			return nil, err
+		}
+		return func(ctx context.Context) error { return s.deleteHotVersion(ctx, repo, sn) }, nil
+	}
+}
+
+func (s *Scheduler) deleteHotVersion(ctx context.Context, hotRepo *restic.Client, sn restic.Snapshot) error {
 	start := time.Now()
 	var b strings.Builder
-
-	// Identify the hot snapshot so we can find its offsite twin by host+time.
-	hotSnaps, err := s.hot.Snapshots(ctx)
-	if err != nil {
-		return s.finishDelete(start, "", err, "list hot snapshots failed")
-	}
-	hotRepo, err := s.hot.ForSnapshot(ctx, hotSnapID)
-	if err != nil {
-		return s.finishDelete(start, "", err, "snapshot not found")
-	}
-	var target *struct {
+	hotSnapID := sn.ID
+	target := &struct {
 		host string
 		t    time.Time
-	}
-	for _, sn := range hotSnaps {
-		if strings.HasPrefix(sn.ID, hotSnapID) || sn.ShortID == hotSnapID {
-			target = &struct {
-				host string
-				t    time.Time
-			}{sn.Hostname, sn.Time}
-			break
-		}
-	}
+	}{sn.Hostname, sn.Time}
 
 	_ = hotRepo.Unlock(ctx)
 	out, err := hotRepo.ForgetSnapshot(ctx, hotSnapID)
@@ -227,7 +257,7 @@ func (s *Scheduler) DeleteSnapshot(ctx context.Context, hotSnapID string) error 
 	}
 
 	err = s.finishDelete(start, b.String(), failedErr(failed),
-		doneMsg(failed, "deleted version "+hotSnapID+" (hot + offsite twins)"))
+		doneMsg(failed, "deleted version "+sn.ShortID+" of "+sn.Hostname+" (hot + offsite twins)"))
 	s.RefreshClients(ctx)
 	return err
 }

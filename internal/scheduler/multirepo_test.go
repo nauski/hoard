@@ -96,7 +96,7 @@ func TestPerClientRepos(t *testing.T) {
 	// A snapshot operation lands in the repository that holds the snapshot.
 	s.RefreshClients(ctx)
 	id := s.store.Snapshot().Clients["vm"].SnapshotID
-	if err := s.DeleteSnapshot(ctx, id); err != nil {
+	if err := s.DeleteSnapshot(ctx, "vm", id); err != nil {
 		t.Fatalf("delete vm snapshot: %v", err)
 	}
 	if got := count(vm); got["vm"] != 0 {

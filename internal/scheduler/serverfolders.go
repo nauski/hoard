@@ -152,42 +152,60 @@ func (s *Scheduler) FolderRepo(host string) (*restic.Client, config.Offsite, boo
 	return nil, config.Offsite{}, false
 }
 
-// ErrNotVersion marks a snapshot id that does not name exactly one version of
-// the host in the repository (foreign, unknown, empty or ambiguous): a
-// problem with the request, not with the repository.
-var ErrNotVersion = errors.New("not a version of this folder set")
+// ErrNotVersion marks a snapshot id that does not name exactly one backup of
+// the host (foreign, unknown, empty or ambiguous), or a request missing its
+// host: a problem with the request, not with the repository.
+var ErrNotVersion = errors.New("not a version of this host")
 
-// folderSnapshot finds snapID among host's snapshots in repo: an exact full-id
-// match wins, else the id must be a prefix of exactly one of them. It is what
-// stops a request from reaching another host's snapshot through a folder
-// set's name.
+// notVersion is an ErrNotVersion with its own text, the answer to show.
+type notVersion string
+
+func (e notVersion) Error() string      { return string(e) }
+func (notVersion) Is(target error) bool { return target == ErrNotVersion }
+
+// pickSnapshot finds snapID among snaps: exact full-id matches win, else the
+// prefix matches. It must be exactly one snapshot, and one of host.
+func pickSnapshot(snaps []restic.Snapshot, host, snapID string) (restic.Snapshot, error) {
+	if host == "" {
+		return restic.Snapshot{}, notVersion("missing host")
+	}
+	if snapID == "" {
+		return restic.Snapshot{}, notVersion("missing version id")
+	}
+	var exact, prefix []restic.Snapshot
+	for _, sn := range snaps {
+		if sn.ID == snapID {
+			exact = append(exact, sn)
+		} else if strings.HasPrefix(sn.ID, snapID) {
+			prefix = append(prefix, sn)
+		}
+	}
+	match := exact
+	if len(match) == 0 {
+		match = prefix
+	}
+	switch {
+	case len(match) > 1:
+		return restic.Snapshot{}, notVersion(fmt.Sprintf("%s matches %d backups, use a longer id", snapID, len(match)))
+	case len(match) == 0 || match[0].Hostname != host:
+		return restic.Snapshot{}, notVersion("this backup does not belong to " + host)
+	}
+	return match[0], nil
+}
+
+// folderSnapshot finds snapID among the snapshots in repo (see pickSnapshot).
+// It is what stops a request from reaching another host's snapshot through a
+// folder set's name: the same repository holds the mirrored snapshots of
+// clients.
 func folderSnapshot(ctx context.Context, repo *restic.Client, host, snapID string) (restic.Snapshot, error) {
 	if snapID == "" {
-		return restic.Snapshot{}, fmt.Errorf("%w: empty snapshot id", ErrNotVersion)
+		return restic.Snapshot{}, notVersion("missing version id")
 	}
 	snaps, err := repo.Snapshots(ctx)
 	if err != nil {
 		return restic.Snapshot{}, err
 	}
-	var match []restic.Snapshot
-	for _, sn := range snaps {
-		if sn.Hostname != host {
-			continue
-		}
-		if sn.ID == snapID {
-			return sn, nil
-		}
-		if strings.HasPrefix(sn.ID, snapID) {
-			match = append(match, sn)
-		}
-	}
-	switch len(match) {
-	case 1:
-		return match[0], nil
-	case 0:
-		return restic.Snapshot{}, fmt.Errorf("%w: snapshot %s is not a version of %s", ErrNotVersion, snapID, host)
-	}
-	return restic.Snapshot{}, fmt.Errorf("%w: %s matches %d versions of %s, use a longer id", ErrNotVersion, snapID, len(match), host)
+	return pickSnapshot(snaps, host, snapID)
 }
 
 // FolderSnapshot resolves id to the full id of a version of folder set host in
@@ -198,30 +216,62 @@ func FolderSnapshot(ctx context.Context, repo *restic.Client, host, id string) (
 	return sn.ID, err
 }
 
+// folderVersion resolves snapID to a version of folder set host on the
+// storage its versions are read from (see FolderRepo).
+func (s *Scheduler) folderVersion(ctx context.Context, host, snapID string) (*restic.Client, config.Offsite, restic.Snapshot, error) {
+	repo, o, ok := s.FolderRepo(host)
+	if !ok {
+		return nil, o, restic.Snapshot{}, fmt.Errorf("%s is not a folder set with an offsite storage", host)
+	}
+	sn, err := folderSnapshot(ctx, repo, host, snapID)
+	return repo, o, sn, err
+}
+
+// machineVersion resolves snapID among the hot snapshots (of every hot
+// repository: a prefix shared with another host's snapshot is ambiguous) to
+// a backup of host, and returns the repository that holds it.
+func (s *Scheduler) machineVersion(ctx context.Context, host, snapID string) (*restic.Client, restic.Snapshot, error) {
+	if host == "" || snapID == "" {
+		_, err := pickSnapshot(nil, host, snapID)
+		return nil, restic.Snapshot{}, err
+	}
+	snaps, err := s.hot.Snapshots(ctx)
+	if err != nil {
+		return nil, restic.Snapshot{}, err
+	}
+	sn, err := pickSnapshot(snaps, host, snapID)
+	if err != nil {
+		return nil, sn, err
+	}
+	repo, err := s.hot.ForSnapshot(ctx, sn.ID)
+	return repo, sn, err
+}
+
+// MachineSnapshot resolves id to the full id of a hot snapshot of host and
+// the repository that holds it (see machineVersion).
+func (s *Scheduler) MachineSnapshot(ctx context.Context, host, id string) (*restic.Client, string, error) {
+	repo, sn, err := s.machineVersion(ctx, host, id)
+	return repo, sn.ID, err
+}
+
 // DeleteFolderSnapshot deletes one version of a folder set on the storage its
 // versions are read from (see FolderRepo) and prunes there. The set's
 // snapshots on other storages are separate backups and are left alone.
 func (s *Scheduler) DeleteFolderSnapshot(ctx context.Context, host, snapID string) error {
-	repo, o, ok := s.FolderRepo(host)
-	if !ok {
-		return fmt.Errorf("%s is not a folder set with an offsite storage", host)
+	if _, isSet := s.cfg.Load().ServerFolder(host); !isSet {
+		return fmt.Errorf("%s is not a folder set", host)
 	}
-	if !s.acquire("delete-version") {
-		return fmt.Errorf("busy: %s is running", s.Running())
-	}
-	defer s.release()
+	return s.DeleteSnapshot(ctx, host, snapID)
+}
 
+func (s *Scheduler) deleteFolderVersion(ctx context.Context, host string, repo *restic.Client, o config.Offsite, sn restic.Snapshot) error {
 	start := time.Now()
-	sn, err := folderSnapshot(ctx, repo, host, snapID)
-	if err != nil {
-		return s.finishDelete(start, "", err, "delete on "+o.Label+" failed")
-	}
 	_ = repo.Unlock(ctx)
 	out, err := repo.ForgetSnapshot(ctx, sn.ID)
 	if err == nil {
 		_, err = repo.Prune(ctx)
 	}
-	msg := "deleted version " + snapID + " of " + host + " on " + o.Label
+	msg := "deleted version " + sn.ShortID + " of " + host + " on " + o.Label
 	if err != nil {
 		msg = "delete on " + o.Label + " failed"
 	}
@@ -233,29 +283,20 @@ func (s *Scheduler) DeleteFolderSnapshot(ctx context.Context, host, snapID strin
 // PurgeFolderPathInVersion removes targetPath from one version of a folder
 // set on the storage its versions are read from, then prunes there.
 func (s *Scheduler) PurgeFolderPathInVersion(ctx context.Context, host, snapID, targetPath string) error {
-	if strings.TrimSpace(targetPath) == "" || snapID == "" {
-		return fmt.Errorf("missing version or path")
+	if _, isSet := s.cfg.Load().ServerFolder(host); !isSet {
+		return fmt.Errorf("%s is not a folder set", host)
 	}
-	repo, o, ok := s.FolderRepo(host)
-	if !ok {
-		return fmt.Errorf("%s is not a folder set with an offsite storage", host)
-	}
-	if !s.acquire("purge") {
-		return fmt.Errorf("busy: %s is running", s.Running())
-	}
-	defer s.release()
+	return s.PurgePathInVersion(ctx, host, snapID, targetPath)
+}
 
+func (s *Scheduler) purgeFolderVersion(ctx context.Context, host string, repo *restic.Client, o config.Offsite, sn restic.Snapshot, targetPath string) error {
 	start := time.Now()
-	sn, err := folderSnapshot(ctx, repo, host, snapID)
-	if err != nil {
-		return s.finishPurge(start, "", err, "purge on "+o.Label+" failed")
-	}
 	_ = repo.Unlock(ctx)
 	out, err := repo.RewriteExcludePathSnap(ctx, sn.ID, targetPath)
 	if err == nil {
 		_, err = repo.Prune(ctx)
 	}
-	msg := fmt.Sprintf("removed %q from version %s of %s on %s", targetPath, snapID, host, o.Label)
+	msg := fmt.Sprintf("removed %q from version %s of %s on %s", targetPath, sn.ShortID, host, o.Label)
 	if err != nil {
 		msg = "purge on " + o.Label + " failed"
 	}
