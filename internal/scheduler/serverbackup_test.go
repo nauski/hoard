@@ -597,7 +597,9 @@ func TestRefreshFoldersRetriesHoldOnItsStorage(t *testing.T) {
 // wrapRestic puts a logging wrapper around the real restic for s and returns
 // a func listing the calls made through it ("<args>" per line). $SWAP_ID
 // replaces the snapshot id a backup reports, $FAIL_LOOKUP fails the first
-// `snapshots` after a backup, $FAIL_FORGET fails every `forget`.
+// `snapshots` after a backup, $FAIL_FORGET fails every `forget`, $SHORT_ID cuts
+// the reported id to 8 characters and $STRIP_SUMMARY removes the summary from
+// the entries of the first `snapshots` after a backup.
 func wrapRestic(t *testing.T, s *Scheduler) func() []string {
 	t.Helper()
 	dir := t.TempDir()
@@ -610,11 +612,19 @@ case " $* " in
   if [ -n "$SWAP_ID" ]; then
     restic "$@" | sed "s/\"snapshot_id\":\"[0-9a-f]*\"/\"snapshot_id\":\"$SWAP_ID\"/"
     exit 0
+  fi
+  if [ -n "$SHORT_ID" ]; then
+    restic "$@" | sed 's/"snapshot_id":"\([0-9a-f]\{8\}\)[0-9a-f]*"/"snapshot_id":"\1"/'
+    exit 0
   fi ;;
 *" snapshots "*)
   if [ -f ` + mark + ` ]; then
     rm ` + mark + `
     [ -n "$FAIL_LOOKUP" ] && { echo boom >&2; exit 1; }
+    if [ -n "$STRIP_SUMMARY" ]; then
+      restic "$@" | sed 's/"summary":{[^}]*}/"x":1/g'
+      exit 0
+    fi
   fi ;;
 *" forget "*) [ -n "$FAIL_FORGET" ] && { echo boom >&2; exit 1; } ;;
 esac
@@ -745,6 +755,14 @@ func TestServerBackupLeavesAnEmptySnapshotItCannotConfirm(t *testing.T) {
 		{"the id is not in the repository", func(t *testing.T, s *Scheduler, repo *restic.Client) string {
 			t.Setenv("SWAP_ID", strings.Repeat("0", 64))
 			return "is not listed"
+		}, 0},
+		{"the reported id is only an 8-character prefix", func(t *testing.T, s *Scheduler, repo *restic.Client) string {
+			t.Setenv("SHORT_ID", "1")
+			return "is not listed"
+		}, 0},
+		{"the listed snapshot has no summary", func(t *testing.T, s *Scheduler, repo *restic.Client) string {
+			t.Setenv("STRIP_SUMMARY", "1")
+			return "is not empty"
 		}, 0},
 		{"the lookup fails", func(t *testing.T, s *Scheduler, repo *restic.Client) string {
 			t.Setenv("FAIL_LOOKUP", "1")

@@ -287,7 +287,9 @@ different schedules are simply different sets. In the config file this is
   store the link alone; select the folder it points to), fails the run before
   anything is written. A folder that is present but empty, such as the
   mountpoint of a dataset that is not mounted, fails the run because nothing
-  was backed up ("no files found under the selected folders"). hoard removes
+  was backed up ("no files found under the selected folders"). A folder set
+  whose folders contain only symbolic links or special files counts as having
+  no files, so its run fails and its empty backup is removed. hoard removes
   the empty backup that run wrote to the storage, so it does not count against
   the keep rules, and the result says so. If it cannot be removed, the result
   says that it was left in the repository and why; it is then not counted as a

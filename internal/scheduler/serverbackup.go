@@ -246,7 +246,7 @@ func forgetEmptySnapshot(ctx context.Context, repo *restic.Client, pre []restic.
 	case slices.ContainsFunc(pre, sameID):
 		return errors.New("the snapshot reported for this run was there before this run")
 	}
-	_, err = repo.ForgetSnapshot(ctx, id)
+	_, err = repo.ForgetSnapshot(ctx, snaps[i].ID) // the id the repository lists, not the reported string
 	return err
 }
 
