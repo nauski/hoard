@@ -85,7 +85,7 @@ func webSources(t *testing.T) map[string]string {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		if ext := filepath.Ext(p); ext == ".html" || ext == ".css" || ext == ".js" {
+		if ext := filepath.Ext(p); ext == ".html" || ext == ".css" || ext == ".js" || ext == ".svg" {
 			raw, err := webFiles.ReadFile(p)
 			if err != nil {
 				return err
@@ -143,6 +143,34 @@ func stripComments(s string) string {
 	return lineComment.ReplaceAllString(s, "$1")
 }
 
+// The one absolute URL that may appear: the namespace attribute an SVG file needs, in favicon.svg only
+// (it names a vocabulary, nothing is fetched). A line of that file with any other URL still fails.
+const (
+	absoluteURL = `(?i)\b(?:https?|wss?|ftp)://|["'` + "`" + `]//[a-z0-9]|\(\s*//[a-z0-9]`
+	svgNS       = `xmlns="http:/` + `/www.w3.org/2000/svg"`
+)
+
+func svgNamespaceOnly(file, line string) bool {
+	return file == "favicon.svg" && !regexp.MustCompile(absoluteURL).MatchString(strings.Replace(line, svgNS, "", 1))
+}
+
+func TestSVGNamespaceIsTheOnlyAllowedURL(t *testing.T) {
+	re := regexp.MustCompile(absoluteURL)
+	ns := "<svg " + svgNS + " " + `viewBox="0 0 1 1"></svg>`
+	if got := hits(map[string]string{"favicon.svg": ns}, re, svgNamespaceOnly); len(got) != 0 {
+		t.Errorf("the namespace attribute must be allowed in favicon.svg: %v", got)
+	}
+	for name, text := range map[string]string{
+		"favicon.svg": "<svg " + svgNS + ` x="` + "http:/" + `/example.org/a"></svg>`,
+		"other.svg":   ns,
+		"js/core.js":  ns,
+	} {
+		if got := hits(map[string]string{name: text}, re, svgNamespaceOnly); len(got) == 0 {
+			t.Errorf("%s: another URL, or the namespace elsewhere, must still fail", name)
+		}
+	}
+}
+
 func TestDashboardEscapesAndMakesNoExternalRequests(t *testing.T) {
 	files := webSources(t)
 	const q = "[\"'`]"
@@ -160,7 +188,7 @@ func TestDashboardEscapesAndMakesNoExternalRequests(t *testing.T) {
 		{"inline-handler-setAttribute", `(?i)setAttribute\(\s*` + q + `on`, nil},
 		{"code-from-string", `\beval\s*\(|\bnew\s+Function\b|\bFunction\s*\(|\bset(?:Timeout|Interval)\(\s*` + q, nil},
 		{"other-network-apis", `XMLHttpRequest|WebSocket|EventSource|sendBeacon|importScripts|\bimport\s*\(|@import`, nil},
-		{"absolute-url", `(?i)\b(?:https?|wss?|ftp)://|` + q + `//[a-z0-9]|\(\s*//[a-z0-9]`, nil},
+		{"absolute-url", absoluteURL, svgNamespaceOnly},
 	}
 	for _, r := range rules {
 		t.Run(r.name, func(t *testing.T) {
