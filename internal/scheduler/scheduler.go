@@ -240,15 +240,15 @@ func (s *Scheduler) Run(ctx context.Context) {
 
 			if s.cfg.Load().Schedule.Mirror == hhmm {
 				lastFired = stamp
-				go s.runScheduled(ctx, "mirror")
+				s.runScheduled(ctx, "mirror", now)
 			}
 			if s.cfg.Load().Schedule.Check == hhmm && s.weekdayOK(now) {
 				lastFired = stamp
-				go s.runScheduled(ctx, "check")
+				s.runScheduled(ctx, "check", now)
 			}
 			if s.cfg.Load().Schedule.Verify == hhmm {
 				lastFired = stamp
-				go s.runScheduled(ctx, "verify")
+				s.runScheduled(ctx, "verify", now)
 			}
 			// Folder sets due this minute go on the waiting list in config
 			// order and then run one after another; each waits for the job
@@ -835,14 +835,24 @@ func (s *Scheduler) admit(ctx context.Context, job string, wait bool, p prep) er
 	return nil
 }
 
-// runScheduled runs job ("mirror", "check" or "verify") at its time. It does
-// not wait for the job lock: when another job holds it, the run is recorded
-// as failed, "skipped: <job> was running" (for each storage for the copy and
-// the check, as their runs are), and alerted as a failed run of it is. Only
-// this timed path records a skip; started by hand the API answers 409.
-func (s *Scheduler) runScheduled(ctx context.Context, job string) {
-	running, ok := s.tryAcquire(job)
-	if ok {
+// scheduledLabels names the timed jobs on the waiting list.
+var scheduledLabels = map[string]string{"mirror": "Machines go offsite", "check": "Integrity check", "verify": "Test restore"}
+
+// runScheduled runs job ("mirror", "check" or "verify") at its time due. Like
+// a folder set it waits its turn on the waiting list while another job runs,
+// recording nothing. Only when it is still waiting at its next time is that
+// occurrence recorded as failed (for each storage for the copy and the check,
+// as their runs are) and alerted; the entry keeps waiting. Started by hand
+// the API answers 409 instead.
+func (s *Scheduler) runScheduled(ctx context.Context, job string, due time.Time) {
+	if !s.enqueue(job, scheduledLabels[job], due.Truncate(time.Minute)) {
+		s.missed(job)
+		return
+	}
+	go func() {
+		if !s.acquireWait(ctx, job) {
+			return
+		}
 		defer s.release()
 		switch job {
 		case "mirror":
@@ -852,10 +862,23 @@ func (s *Scheduler) runScheduled(ctx context.Context, job string) {
 		case "verify":
 			s.verify(ctx)
 		}
-		return
+	}()
+}
+
+// missed records that job, still waiting, did not run at its last time.
+func (s *Scheduler) missed(job string) {
+	s.mu.Lock()
+	running := s.running
+	var since time.Time
+	if i := slices.IndexFunc(s.waiting, func(w Waiting) bool { return w.Job == job }); i >= 0 {
+		since = s.waiting[i].Since
+	}
+	s.mu.Unlock()
+	if running == "" {
+		running = "the jobs before it"
 	}
 	now := time.Now()
-	msg := "skipped: " + running + " was running"
+	msg := "did not run: waited since " + since.Format("15:04") + " for " + running + " to finish"
 	targets := []string{""}
 	if job != "verify" && len(s.cfg.Load().Offsite) > 0 {
 		targets = s.cfg.Load().OffsiteIDs()

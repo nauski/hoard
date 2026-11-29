@@ -138,7 +138,7 @@ type statusResponse struct {
 	LastVerify *state.VerifyResult        `json:"last_verify,omitempty"`
 	Outcomes   map[string]state.Outcome   `json:"outcomes"`
 	ServerJob  *scheduler.ServerJobView   `json:"server_job,omitempty"`
-	// Waiting are the server backups waiting for the job lock; Next is the
+	// Waiting are the jobs waiting for the job lock; Next is the
 	// next scheduled server job (nil when nothing is scheduled).
 	Waiting []scheduler.Waiting `json:"waiting"`
 	Next    *scheduler.NextRun  `json:"next"`

@@ -13,19 +13,21 @@ import (
 	"github.com/nauski/hoard/internal/state"
 )
 
-// acquirePoll is how often a waiting server backup retries the job lock.
+// acquirePoll is how often a waiting job retries the job lock.
 var acquirePoll = 5 * time.Second
 
-// Waiting is a server backup that waits for the job lock while another job
-// runs. The dashboard lists these so that a job that waits is never invisible.
+// Waiting is a server backup, or a timed mirror, check or test restore, that
+// waits for the job lock while another job runs. The dashboard lists these so
+// that a job that waits is never invisible.
 type Waiting struct {
-	Job   string    `json:"job"`   // "server-backup:<name>"
-	Label string    `json:"label"` // the folder set's name
+	Job   string    `json:"job"`   // "server-backup:<name>", "mirror", "check" or "verify"
+	Label string    `json:"label"` // the folder set's name, or the job in words
 	Since time.Time `json:"since"` // when it started waiting
 	Due   time.Time `json:"due"`   // its scheduled minute, or when "Back up now" was pressed
 }
 
-// Waiting returns the server backups waiting for the lock, in queue order.
+// Waiting returns the jobs waiting for the lock, in queue order (due order:
+// each is added at its due time).
 func (s *Scheduler) Waiting() []Waiting {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -80,7 +82,8 @@ func (s *Scheduler) Skip(job string) bool {
 }
 
 // acquireWait takes the job lock for job, which must be on the waiting list
-// (see enqueue), as soon as no other job runs, and takes it off the list. It
+// (see enqueue), as soon as no other job runs and it is first on the list,
+// and takes it off the list. It
 // reports false when job left the list meanwhile (it was skipped) or ctx
 // ended first; then the job does not run. A folder set whose time falls into
 // a long mirror is so not skipped for the day.
@@ -91,7 +94,7 @@ func (s *Scheduler) acquireWait(ctx context.Context, job string) bool {
 			s.mu.Unlock()
 			return false
 		}
-		if s.running == "" {
+		if s.running == "" && s.waiting[0].Job == job { // first come, first served
 			s.running = job
 			s.dequeueLocked(job)
 			s.mu.Unlock()

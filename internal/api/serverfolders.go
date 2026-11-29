@@ -165,8 +165,8 @@ func repoStatus(err error) int {
 	return http.StatusBadGateway
 }
 
-// handleSkip takes a waiting server backup ({"job":"server-backup:<name>"})
-// off the waiting list, so it does not run this time.
+// handleSkip takes a waiting job ({"job":"server-backup:<name>"}, or "mirror",
+// "check" or "verify") off the waiting list, so it does not run this time.
 func (s *Server) handleSkip(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Job string `json:"job"`
