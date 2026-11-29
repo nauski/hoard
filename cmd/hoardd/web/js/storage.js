@@ -12,8 +12,12 @@
   route("/storage/:id", renderEdit);
 
   // (split: the page-safety test forbids a written-out absolute URL, even as an example)
-  const REPO_HINT = "S3: s3:https:/" + "/ENDPOINT/BUCKET. SFTP (for example a Hetzner Storage Box): sftp://USER@HOST:PORT/PATH, with the SSH key in <data>/ssh. A folder: an absolute path.";
-  const SFTP_NOTE = "For an sftp address the server's key folder (<data>/ssh) is used: no password for the box is typed here.";
+  const mono = t => html`<span class="mono">${t}</span>`;
+  const DATA_SSH = mono("<data>/ssh");
+  const REPO_HINT = html`S3: ${mono("s3:https:/" + "/ENDPOINT/BUCKET")}. SFTP (for example a Hetzner Storage Box): ${mono("sftp://USER@HOST:PORT/PATH")}, with the SSH key in ${DATA_SSH}. A folder: an absolute path.`;
+  const SFTP_NOTE = html`For an sftp address the server's key folder (${DATA_SSH}) is used: no password for the box is typed here.`;
+  const CAP_MAX = 10000000;
+  const CAP_SAY = "The size is a whole number of GB from 0 to 10,000,000 (0 = not set).";
   const NO_CONFIG = "The settings could not be read, so nothing is saved. Reload the page and try again.";
   const isS3 = repo => String(repo || "").startsWith("s3:");
   const isSFTP = repo => String(repo || "").startsWith("sftp:");
@@ -34,6 +38,8 @@
     if (s === "") return 0;
     return /^\d+$/.test(s) ? parseInt(s, 10) : null;
   }
+  // the size in GB: "" -> 0; a whole number 0..CAP_MAX -> that number; anything else -> null
+  function capNum(s) { const n = wholeNum(s); return n !== null && n <= CAP_MAX ? n : null; }
   // The settings as they are on the server right now, or a thrown error: callers refuse to save then.
   async function freshConfig() {
     try { return await getConfig(); } catch (e) { throw new Error(NO_CONFIG + " (" + e.message + ")"); }
@@ -88,17 +94,25 @@
       ${all.length ? html`<br>These go there now and will no longer be copied there: ${listWords(all)}.` : html`<br>No machine or folder set goes there now.`}
       ${lone.length ? html`<br><strong>These will have no offsite copy at all afterwards:</strong> ${listWords(lone)}.` : ""}`;
   }
-  // Asks inside slot; true = remove it now. The page repaints afterwards.
-  async function askRemove(slot, o, cfg) {
+  // Asks inside slot; true = remove it now. The page repaints afterwards. The lists in the
+  // warning come from the settings and status read at this moment; page (optional) takes them over.
+  // Throws when the settings cannot be read or the storage is gone.
+  async function askRemove(slot, o, page) {
+    const cfg = await freshConfig();
+    await refreshStatus();
+    if (!cfg.offsite.some(x => x.id === o.id)) throw new Error("it was already removed elsewhere; nothing was changed");
+    if (page) { page.offsite = cfg.offsite; page.server_folders = cfg.server_folders; }
     ui.pause = true;
     const yes = await askConfirm(slot, { text: removeText(o, cfg), yes: "Yes, remove it", no: "Keep it", danger: true });
     ui.pause = false;
     if (!yes) setHTML(slot, html``);
     return yes;
   }
-  async function removeById(id) { // posts the list without it
+  async function removeById(id, repo) { // posts the list without it; repo (optional): refuse when its address is not this one
     const fresh = await freshConfig();
-    if (!fresh.offsite.some(o => o.id === id)) throw new Error("it was already removed elsewhere; nothing was changed");
+    const cur = fresh.offsite.find(o => o.id === id);
+    if (!cur) throw new Error("it was already removed elsewhere; nothing was changed");
+    if (repo !== undefined && cur.repository !== repo) throw new Error("This storage was changed elsewhere; open its page to remove it.");
     await saveList(fresh.offsite.filter(o => o.id !== id).map(toPost));
   }
   async function testWords(id) {
@@ -188,7 +202,9 @@
     })());
     v.act("remove", el => guard("remove", async () => {
       const o = cfg.offsite.find(x => x.id === el.dataset.id);
-      if (!o || !await askRemove(el.closest(".card").querySelector(".ask"), o, cfg)) return paint();
+      if (!o) return paint();
+      try { if (!await askRemove(el.closest(".card").querySelector(".ask"), o, cfg)) return paint(); }
+      catch (e) { ui.pause = false; paint(); return say($("#stMsg"), "Not removed: " + e.message, "err"); }
       say($("#stMsg"), "Removing…");
       try { await removeById(o.id); await refreshStatus(); go("#/storage"); } // same route: go() reloads the page
       catch (e) { paint(); say($("#stMsg"), "Not removed: " + e.message, "err"); }
@@ -251,10 +267,11 @@
     v.act("save", guard("esave", async () => {
       const out = $("#stMsg");
       const label = $("#eLabel").value.trim(), repo = $("#eRepo").value.trim();
-      const cap = wholeNum($("#eCap").value), up = wholeNum($("#eUp").value), down = wholeNum($("#eDown").value);
+      const cap = capNum($("#eCap").value), up = wholeNum($("#eUp").value), down = wholeNum($("#eDown").value);
       if (!label) return say(out, "Give it a name.", "err");
       if (!repo) return say(out, "Give it an address.", "err");
-      if (cap === null || up === null || down === null) return say(out, "The size and the limits are whole numbers, 0 or more.", "err");
+      if (cap === null) return say(out, CAP_SAY, "err");
+      if (up === null || down === null) return say(out, "The limits are whole numbers, 0 or more.", "err");
       say(out, "Saving…");
       try {
         const fresh = await freshConfig();
@@ -290,7 +307,8 @@
       } catch (e) { say(out, "It did not finish: " + e.message, "err"); }
     }));
     v.act("remove", guard("eremove", async () => {
-      if (!await askRemove($("#stAsk"), o, cfg)) return;
+      try { if (!await askRemove($("#stAsk"), o, cfg)) return; }
+      catch (e) { ui.pause = false; return say($("#stMsg"), "Not removed: " + e.message, "err"); }
       say($("#stMsg"), "Removing…");
       try { await removeById(id); await refreshStatus(); go("#/storage"); }
       catch (e) { setHTML($("#stAsk"), html``); say($("#stMsg"), "Not removed: " + e.message, "err"); }
@@ -303,9 +321,14 @@
     return html`<ol class="steps">${names.map((n, i) => html`<li class="${i + 1 < step ? "done" : i + 1 === step ? "now" : ""}">${i + 1} ${n}</li>`)}</ol>`;
   }
   function checkAdvice(repo) {
-    if (isS3(repo)) return "Check the address, the access key and its secret, and the password.";
-    if (isSFTP(repo)) return "Check the address, that the key for this account is in the server's key folder (<data>/ssh), and the password.";
-    return "Check that the address is a folder this server can write to, and the password (if a repository is already there, it is the password that repository was created with).";
+    if (isS3(repo)) return html`Check the address, the access key and its secret, and the password.`;
+    if (isSFTP(repo)) return html`Check the address, that the key for this account is in the server's key folder (${DATA_SSH}), and the password.`;
+    return html`Check that the address is a folder this server can write to, and the password (if a repository is already there, it is the password that repository was created with).`;
+  }
+  // The typed password and S3 secret leave memory and page.
+  function wipe(a) {
+    a.password = ""; a.secret = "";
+    ["#aPw", "#aSecret"].forEach(q => { const e = $(q); if (e) e.value = ""; });
   }
   function paintAdd(a) {
     const card = $("#addCard");
@@ -327,15 +350,18 @@
       setHTML(card, html`${head}<div class="form">
         <label class="field">Password for this storage<input type="password" id="aPw" autocomplete="new-password" aria-describedby="pwHint"></label>
         <p id="pwHint" class="hint">This encrypts everything sent there. It is not your provider's login. Without it the copy cannot be read and it cannot be recovered, so it goes into your recovery kit.</p>
-        ${isS3(a.repo) ? html`<div class="fields"><label class="field">S3 access key id<input id="aKey" value="${a.key || ""}" autocomplete="off"></label>
+        ${isS3(a.repo) ? html`<div class="fields"><label class="field">S3 access key id<input id="aKey" autocomplete="off"></label>
           <label class="field">S3 secret<input type="password" id="aSecret" autocomplete="new-password"></label></div>
           <p class="hint">S3 needs an access key and its secret; they are the provider's keys for the bucket.</p>` : ""}
         ${isSFTP(a.repo) ? html`<p class="hint">${SFTP_NOTE}</p>` : ""}
         <div class="actions"><button class="btn" data-act="back">Back</button><button class="btn pri" data-act="connect">Save and connect</button>
           <span class="hint">The next step connects, creates the repository if it is new, or adopts it if one is already there.</span></div>
         <p class="msg" id="addResult" role="status"></p></div>`);
+      $("#aPw").value = a.password; // held in memory only; set as a property, not written into the markup
+      if ($("#aKey")) { $("#aKey").value = a.key; $("#aSecret").value = a.secret; }
       return;
     }
+    if (a.result === "created" || a.result === "adopted" || a.result === "failed" || a.result === "conflict") wipe(a);
     const done = a.result === "created" || a.result === "adopted";
     setHTML(card, html`${head}<div class="form">
       ${!a.result ? html`<p class="msg" id="addResult" role="status">Connecting…</p>` : ""}
@@ -343,34 +369,41 @@
       ${a.result === "adopted" ? html`<p class="msg ok">Saved. Connected. A repository was already there and was adopted: it is used as it is, and a test read worked.</p>` : ""}
       ${a.result === "failed" ? html`<p class="msg err">The storage is saved, but it could not connect${a.stage === "test" ? " (it was set up, but reading it back failed)" : ""}: ${a.error}. ${checkAdvice(a.repo)}</p>
         <p class="hint">Try again repeats the connection without saving it twice. To change the address or the password, open its page. Remove it again takes it out of hoard; nothing is deleted at the provider.</p>` : ""}
+      ${a.result === "conflict" ? html`<p class="msg err">A storage with this name already exists and it is not the one being added here. Nothing was changed. <a href="${link("storage", a.other.id)}">Open that storage</a>.</p>` : ""}
       ${a.result === "unsaved" ? html`<p class="msg err">Not saved: ${a.error}. Nothing was stored. Try again, or go back and check the name, the address and the password.</p>` : ""}
       ${done ? html`<div class="note"><strong>Download the recovery kit again now:</strong> it holds this password, and the kit you have does not. <a href="#/settings/kit">Recovery kit</a>.<br>Choose which machines go there on each machine's page (<a href="#/machines">Machines</a>).</div>` : ""}
       <div class="actions">
         ${a.result === "failed" || a.result === "unsaved" ? html`<button class="btn pri" data-act="retry">Try again</button>` : ""}
         ${a.result === "unsaved" ? html`<button class="btn" data-act="back">Back</button>` : ""}
+        ${a.result === "conflict" ? html`<button class="btn pri" data-act="rename">Back to the name</button>` : ""}
         ${a.result === "failed" ? html`<button class="btn danger" data-act="remove-new">Remove it again</button>` : ""}
         ${a.id ? html`<a class="btn" href="${link("storage", a.id)}">Open its page</a>` : ""}
         ${done ? html`<a class="btn" href="#/storage">Back to Storage</a>` : ""}</div>
-      <p class="msg" id="addMsg" role="status"></p></div>`);
+      <div id="addAsk"></div><p class="msg" id="addMsg" role="status"></p></div>`);
   }
 
+  const sentKey = a => a.label.toLowerCase() + "\n" + a.repo;
   async function connect(a) {
     if (!a.id) {
       say($("#addResult"), "Saving the storage…");
       try {
         const fresh = await freshConfig();
-        const twin = fresh.offsite.find(o => o.label.toLowerCase() === a.label.toLowerCase()); // an earlier try that did save
-        if (twin) a.id = twin.id;
+        const twin = fresh.offsite.find(o => o.label.toLowerCase() === a.label.toLowerCase());
+        // A same-named storage is "the one this wizard saved" only when this wizard sent a save for this
+        // name and address and the address is still the same; any other is somebody else's: touch nothing.
+        if (twin && !(a.sentKey === sentKey(a) && twin.repository === a.repo)) { a.result = "conflict"; a.other = twin; paintAdd(a); return; }
+        if (twin) { a.id = twin.id; a.savedRepo = twin.repository; }
         else {
           const before = fresh.offsite.map(o => o.id);
+          a.sentKey = sentKey(a); // set before sending: the save may land although the answer is lost
           const list = fresh.offsite.map(toPost).concat([{ label: a.label, repository: a.repo, password: a.password,
             s3_access_key_id: a.key, s3_secret_access_key: a.secret, default: a.def, capacity_gb: a.capacity,
             limit_upload_kibps: 0, limit_download_kibps: 0 }]);
           const saved = await saveList(list);
           const mine = saved.offsite.find(o => !before.includes(o.id) && o.label === a.label);
           if (!mine) throw new Error("the server did not keep the new storage");
-          a.id = mine.id;
-          a.password = ""; a.secret = ""; // not kept in the page once saved
+          a.id = mine.id; a.savedRepo = mine.repository;
+          wipe(a); // not kept in the page once saved
         }
       } catch (e) { a.result = "unsaved"; a.error = e.message; paintAdd(a); return; }
     }
@@ -395,43 +428,61 @@
     try { cfg = await getConfig(); } catch (e) { err = e.message; }
     if (v.closed) return;
     if (!cfg) { setHTML(v.el, failView("Add a storage", err)); return; }
-    const a = { step: 1, def: !cfg.offsite.length, label: "", repo: "", capacity: 0, password: "", key: "", secret: "", id: "", result: "", error: "", stage: "" };
+    const a = { step: 1, def: !cfg.offsite.length, label: "", repo: "", capacity: 0, password: "", key: "", secret: "", id: "", result: "", error: "", stage: "", other: null, sentKey: "", savedRepo: "" };
     setHTML(v.el, html`<header class="page-head"><div><h1 class="title">Add a storage</h1>
       <p class="lead">A place outside this building that holds a copy. Three short steps; each says what it waits for.</p></div></header>
       <section class="card adding" id="addCard" aria-label="Add a storage"></section>`);
     paintAdd(a);
+    v.cleanups.push(() => wipe(a)); // leaving the page: nothing typed stays in memory or in the page
+    const grab = () => { // step 2's fields into memory, so Back and forward again keeps them
+      if ($("#aPw")) a.password = $("#aPw").value;
+      if ($("#aKey")) { a.key = $("#aKey").value.trim(); a.secret = $("#aSecret").value; }
+    };
     const msg = t => say($("#addResult"), t, "err");
-    v.act("next", () => {
-      const label = $("#aLabel").value.trim(), repo = $("#aRepo").value.trim(), cap = wholeNum($("#aCap").value);
+    v.act("next", guard("next", async () => {
+      const label = $("#aLabel").value.trim(), repo = $("#aRepo").value.trim(), cap = capNum($("#aCap").value);
       a.label = label; a.repo = repo; a.def = $("#aDef").checked;
       if (cap !== null) a.capacity = cap;
       if (!label) return msg("Next waits for a name: type one above.");
-      if (cfg.offsite.some(o => o.label.toLowerCase() === label.toLowerCase())) return msg("Another storage already has this name. Choose a different one.");
       if (!repo) return msg("Next waits for an address: type one above.");
-      if (cap === null) return msg("The size is a whole number of GB.");
+      if (cap === null) return msg(CAP_SAY);
+      let fresh;
+      try { fresh = await freshConfig(); } catch (e) { return msg(e.message); }
+      if (fresh.offsite.some(o => o.label.toLowerCase() === label.toLowerCase())) return msg("A storage with this name already exists.");
       a.step = 2;
       paintAdd(a);
-    });
+    }));
     v.act("back", () => {
+      grab();
       a.step = a.step === 3 ? 2 : 1;
       a.result = "";
       paintAdd(a);
     });
+    v.act("rename", () => { a.step = 1; a.result = ""; a.other = null; paintAdd(a); });
     v.act("connect", guard("connect", () => {
-      const pw = $("#aPw").value, key = $("#aKey") ? $("#aKey").value.trim() : "", secret = $("#aSecret") ? $("#aSecret").value : "";
-      a.key = key;
+      grab();
+      const pw = a.password, key = a.key, secret = a.secret;
       if (!pw) return msg("Save and connect waits for the encryption password: type one above.");
       if (isS3(a.repo) && (!key || !secret)) return msg("Save and connect waits for the S3 access key id and its secret: fill in both.");
-      a.password = pw; a.secret = secret;
       a.step = 3; a.result = "";
       paintAdd(a);
       return connect(a);
     }));
     v.act("retry", guard("connect", () => { a.result = ""; paintAdd(a); return connect(a); }));
     v.act("remove-new", guard("remove-new", async () => {
-      say($("#addMsg"), "Removing it…");
-      try { await removeById(a.id); await refreshStatus(); go("#/storage"); }
-      catch (e) { say($("#addMsg"), "Not removed: " + e.message, "err"); }
+      const out = $("#addMsg"), slot = $("#addAsk");
+      say(out, "");
+      try {
+        const fresh = await freshConfig(); // the storage this wizard saved, as it is now
+        const o = fresh.offsite.find(x => x.id === a.id);
+        if (!a.id || !o || o.repository !== a.savedRepo) return say(out, "This storage was changed elsewhere; open its page to remove it.", "err");
+        if (!await askRemove(slot, o)) { setHTML(slot, html``); return; }
+        setHTML(slot, html``);
+        say(out, "Removing it…");
+        await removeById(a.id, a.savedRepo);
+        await refreshStatus();
+        go("#/storage");
+      } catch (e) { setHTML(slot, html``); say(out, "Not removed: " + e.message, "err"); }
     }));
   }
 })();
