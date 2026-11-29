@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nauski/hoard/internal/config"
+	"github.com/nauski/hoard/internal/restic"
 	"github.com/nauski/hoard/internal/scheduler"
 	"github.com/nauski/hoard/internal/state"
 )
@@ -43,9 +45,19 @@ func newRestoreServer(t *testing.T) (*Server, string) {
 	return srv, t.TempDir()
 }
 
+// onlyID is the full id of the one snapshot of newRestoreServer.
+func onlyID(t *testing.T, srv *Server) string {
+	t.Helper()
+	snaps, err := restic.New("restic", srv.cfg.Load().Hot).Snapshots(context.Background())
+	if err != nil || len(snaps) != 1 {
+		t.Fatalf("snapshots: %v %d", err, len(snaps))
+	}
+	return snaps[0].ID
+}
+
 func TestHandleRestore(t *testing.T) {
 	srv, target := newRestoreServer(t)
-	body, _ := json.Marshal(map[string]string{"id": "latest", "target": target})
+	body, _ := json.Marshal(map[string]string{"id": onlyID(t, srv), "target": target})
 	req := httptest.NewRequest(http.MethodPost, "/api/restore", bytes.NewReader(body))
 	w := httptest.NewRecorder()
 	srv.handleRestore(w, req)

@@ -54,11 +54,16 @@ func TestRestoreWhileBusyIsRefused(t *testing.T) {
 	}
 }
 
-// An admitted restore that fails (unknown backup) frees the lock and the
-// restore slot, and records the failure.
+// An admitted restore that fails (the target is a file) frees the lock and
+// the restore slot, and records the failure.
 func TestAdmittedRestoreThatFailsReleasesAndRecords(t *testing.T) {
 	srv, target := newRestoreServer(t)
-	wantStatus(t, "start", post(t, srv.handleRestore, "/api/restore", `{"id":"deadbeef","target":"`+target+`"}`), 202, `"started"`)
+	id := onlyID(t, srv)
+	file := filepath.Join(target, "file")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wantStatus(t, "start", post(t, srv.handleRestore, "/api/restore", `{"id":"`+id+`","target":"`+file+`"}`), 202, `"started"`)
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		srv.restoreMu.Lock()
@@ -75,5 +80,5 @@ func TestAdmittedRestoreThatFailsReleasesAndRecords(t *testing.T) {
 	if r := srv.store.Snapshot().LastByJob["restore"]; r.OK {
 		t.Fatalf("recorded %+v", r)
 	}
-	wantStatus(t, "again", post(t, srv.handleRestore, "/api/restore", `{"id":"latest","target":"`+target+`"}`), 202, `"started"`)
+	wantStatus(t, "again", post(t, srv.handleRestore, "/api/restore", `{"id":"`+id+`","target":"`+target+`"}`), 202, `"started"`)
 }
