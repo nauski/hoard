@@ -252,6 +252,9 @@ dialog.dialog { background: var(--card); color: var(--fg); border: 1px solid var
   padding: 20px 22px; width: min(560px, calc(100vw - 32px)); }
 dialog.dialog::backdrop { background: var(--backdrop); }
 
+/* overview: last known picture while the server does not answer */
+.is-stale { opacity: .45; filter: grayscale(1); }
+
 /* overview: hub diagram (nodes are links over one decorative SVG) */
 .diagram-box { border-radius: 14px; background: var(--diagram-bg); padding: 20px; display: flex; flex-direction: column; gap: 8px; }
 .diagram-wrap { overflow-x: auto; }
