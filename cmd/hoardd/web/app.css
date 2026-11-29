@@ -75,7 +75,7 @@ code, .mono { font-family: var(--font-mono); font-size: 13px; color: var(--fg-mo
 .brand { font: 600 20px var(--font-head); color: var(--fg); }
 .brand:hover { color: var(--fg); }
 .brand-ver { font-size: 12px; color: var(--faint); }
-.menu-toggle { display: none; margin-left: auto; }
+.btn.menu-toggle { display: none; margin-left: auto; }
 .menu-links { display: flex; flex-direction: column; gap: 4px; }
 .menu-links a { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 8px;
   color: var(--muted); font-size: 14px; min-height: 44px; }
@@ -301,7 +301,7 @@ dialog.dialog::backdrop { background: var(--backdrop); }
   .app { flex-direction: column; }
   .menu { position: static; height: auto; width: 100%; padding: 10px 16px; }
   .menu-top { padding: 4px 0; align-items: center; }
-  .menu-toggle { display: inline-flex; }
+  .btn.menu-toggle { display: inline-flex; }
   .menu-links { display: none; padding-top: 8px; }
   .menu.open .menu-links { display: flex; }
   .statusbar { padding: 10px 16px; }
