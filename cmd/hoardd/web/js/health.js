@@ -113,7 +113,7 @@ const Health = (function () {
   function copyWords(c, id, st, cfg, now, snaps) {
     const s = copyState(c, id, st, cfg, now, snaps), l = labelOf(st, cfg, id), j = ((st && st.jobs) || {})[copyKey(c, id)];
     if (s === "uncovered") return "Not offsite yet: its newest backup (" + stamp(c.last_snapshot, now) + ") has not been copied to " + l + "; the next copy is " + nextCopy(cfg) + ".";
-    if (s === "pending") { const n = waitingCount(c, id, st, snaps); return (n === 1 ? "1 backup" : n + " backups") + " made since the last copy to " + l + " go offsite " + nextCopy(cfg) + "."; }
+    if (s === "pending") { const n = waitingCount(c, id, st, snaps); return (n === 1 ? "1 backup" : n + " backups") + " made since the last copy to " + l + (n === 1 ? " goes" : " go") + " offsite " + nextCopy(cfg) + "."; }
     if (s === "unknown") return "Not confirmed yet: it is not known whether a backup of it was copied to " + l + ".";
     if (s === "never") return "No copy to " + l + " has finished yet.";
     if (s === "failed") return "The last copy to " + l + " failed.";

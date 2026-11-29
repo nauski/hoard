@@ -69,7 +69,7 @@
     const when = t => dayDiff(t) === 0 ? fmtHM(t) + " today" : dayDiff(t) === 1 ? fmtHM(t) + " yesterday" : fmtWhen(t);
     let s = r.total ? r.ran + " of " + r.total + (r.total === 1 ? " source" : " sources") + " backed up in the last 24 hours. " : "No machine or folder set is set up yet. ";
     if (!r.copies.length) return s + "No offsite storage is set up.";
-    const w = r.waiting.n ? " " + (r.waiting.n === 1 ? "1 backup" : r.waiting.n + " backups") + " made since the last copy go offsite " + r.waiting.at + "." : "";
+    const w = r.waiting.n ? " " + (r.waiting.n === 1 ? "1 backup made since the last copy goes" : r.waiting.n + " backups made since the last copy go") + " offsite " + r.waiting.at + "." : "";
     if (r.copiesDiffer) return s + "Last copy offsite: " + r.copies.map(c => c.label + " " + (c.at ? when(c.at) : "never")).join(", ") + "." + w;
     const at = r.copies.map(c => c.at).filter(Boolean).sort((a, b) => ms(a) - ms(b)).pop();
     return s + (at ? "The newest copy offsite is from " + when(at) + "." : "Nothing has gone offsite yet.") + w;
