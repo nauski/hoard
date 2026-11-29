@@ -1,10 +1,13 @@
 package main
 
 import (
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -74,34 +77,94 @@ func TestDashboardScriptsParse(t *testing.T) {
 	}
 }
 
-func TestDashboardEscapesAndMakesNoExternalRequests(t *testing.T) {
-	files := map[string]string{"index.html": webText(t, "index.html"), "app.css": webText(t, "app.css")}
-	for _, n := range scripts(t) {
-		files["js/"+n] = webText(t, "js/"+n)
+// webSources returns every html, css and js file below web/, by path relative to web/.
+func webSources(t *testing.T) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := fs.WalkDir(webFiles, "web", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if ext := filepath.Ext(p); ext == ".html" || ext == ".css" || ext == ".js" {
+			raw, err := webFiles.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			files[strings.TrimPrefix(p, "web/")] = string(raw)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	inline := regexp.MustCompile(`(?i)\son[a-z]+\s*=\s*["']`)
-	external := regexp.MustCompile(`(?i)(src|href|action)\s*=\s*["']?(https?:)?//|url\(\s*["']?(https?:)?//|@import|fetch\(\s*["'\x60]https?:`)
+	return files
+}
+
+// hits lists "file:line: text" for every match of re (its first group when it
+// has one) in every file that allow does not exempt.
+func hits(files map[string]string, re *regexp.Regexp, allow func(file, line string) bool) []string {
+	var out []string
 	for name, text := range files {
-		if inline.MatchString(text) {
-			t.Errorf("%s has an inline event handler: %s", name, inline.FindString(text))
-		}
-		if m := external.FindString(text); m != "" {
-			t.Errorf("%s makes an external request: %s", name, m)
-		}
-		for _, bad := range []string{"insertAdjacentHTML", "outerHTML", "document.write", "eval(", "new Function"} {
-			if strings.Contains(text, bad) {
-				t.Errorf("%s uses %s", name, bad)
+		for _, m := range re.FindAllStringSubmatchIndex(text, -1) {
+			start, end := m[0], m[1]
+			if len(m) >= 4 && m[2] >= 0 {
+				start, end = m[2], m[3]
 			}
-		}
-		n := strings.Count(text, "innerHTML")
-		if name == "js/core.js" {
-			if n != 1 || !strings.Contains(text, "el.innerHTML = r.s;") {
-				t.Errorf("core.js: innerHTML must appear exactly once, inside setHTML")
+			ls := strings.LastIndex(text[:start], "\n") + 1
+			le := strings.Index(text[start:], "\n")
+			if le < 0 {
+				le = len(text)
+			} else {
+				le += start
 			}
-		} else if n != 0 {
-			t.Errorf("%s uses innerHTML; use setHTML(el, html`...`)", name)
+			line := strings.TrimSpace(text[ls:le])
+			if allow != nil && allow(name, line) {
+				continue
+			}
+			out = append(out, name+":"+strconv.Itoa(strings.Count(text[:start], "\n")+1)+": "+text[start:end]+"   | "+line)
 		}
 	}
+	sort.Strings(out)
+	return out
+}
+
+func TestDashboardEscapesAndMakesNoExternalRequests(t *testing.T) {
+	files := webSources(t)
+	const q = "[\"'`]"
+	setHTMLLine := func(file, line string) bool { return file == "js/core.js" && line == "el.innerHTML = r.s;" }
+	rules := []struct {
+		name  string
+		re    string
+		allow func(file, line string) bool
+	}{
+		{"markup-writing-api", `(?i)innerHTML|outerHTML|insertAdjacentHTML|document\.write|setHTMLUnsafe|createContextualFragment|DOMParser|srcdoc`, setHTMLLine},
+		// an on...= attribute inside a tag, or at the start of a quoted piece of markup
+		{"inline-handler-attribute", `(?i)(?:<[a-z][^>]*?|` + q + `)\s(on[a-z]+\s*=)[^=>]`, nil},
+		{"inline-handler-property", `(?i)(\.on[a-z]+\s*=)[^=>]|(\[\s*` + q + `on[a-z]+` + q + `\s*\]\s*=)[^=>]`, nil},
+		{"inline-handler-setAttribute", `(?i)setAttribute\(\s*` + q + `on`, nil},
+		{"code-from-string", `\beval\s*\(|\bnew\s+Function\b|\bFunction\s*\(|\bset(?:Timeout|Interval)\(\s*` + q, nil},
+		{"other-network-apis", `XMLHttpRequest|WebSocket|EventSource|sendBeacon|importScripts|\bimport\s*\(|@import`, nil},
+		{"absolute-url", `(?i)\b(?:https?|wss?|ftp)://|` + q + `//[a-z0-9]|\(\s*//[a-z0-9]`, nil},
+	}
+	for _, r := range rules {
+		t.Run(r.name, func(t *testing.T) {
+			for _, h := range hits(files, regexp.MustCompile(r.re), r.allow) {
+				t.Errorf("%s: %s", r.name, h)
+			}
+		})
+	}
+	t.Run("one-inner-html-in-setHTML", func(t *testing.T) {
+		n := strings.Count(files["js/core.js"], "innerHTML")
+		if n != 1 || strings.Count(files["js/core.js"], "\n  el.innerHTML = r.s;\n") != 1 {
+			t.Errorf("js/core.js: innerHTML must appear exactly once, as the line `el.innerHTML = r.s;` in setHTML (found %d)", n)
+		}
+	})
+	t.Run("one-fetch-call-site", func(t *testing.T) {
+		all := hits(files, regexp.MustCompile(`\bfetch\s*\(`), nil)
+		if len(all) != 1 || !strings.HasPrefix(all[0], "js/core.js:") {
+			t.Errorf("fetch( must appear exactly once, in js/core.js; found %d: %v", len(all), all)
+		}
+	})
 }
 
 func TestDashboardRegistersEveryRoute(t *testing.T) {
