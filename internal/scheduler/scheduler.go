@@ -286,9 +286,10 @@ func (s *Scheduler) Mirror(ctx context.Context) {
 		return
 	}
 	hooks := restic.StreamHooks{OnProgress: s.jobProgress, OnActivity: s.jobLine}
+	clash := map[string]bool{} // hot hosts named like a folder set, alerted once per run
 	for _, o := range cfg.Offsite {
 		s.phaseJob("mirror")
-		if !s.mirrorTo(jctx, ctx, keys, o, hooks) {
+		if !s.mirrorTo(jctx, ctx, keys, o, hooks, clash) {
 			return // cancelled
 		}
 	}
@@ -298,7 +299,11 @@ func (s *Scheduler) Mirror(ctx context.Context) {
 // applies retention there. It reports false only when the user cancelled. A
 // host list that cannot be read fails the storage rather than falling back to
 // copying everything: a host must never reach a storage it is not routed to.
-func (s *Scheduler) mirrorTo(jctx, ctx context.Context, keys []string, o config.Offsite, hooks restic.StreamHooks) bool {
+// A hot host that carries the name of a folder set is never copied: in the
+// offsite repository its snapshots would pass for the set's own, be expired
+// with them and be compared with them. It is alerted instead (once per run;
+// clash remembers the names already told).
+func (s *Scheduler) mirrorTo(jctx, ctx context.Context, keys []string, o config.Offsite, hooks restic.StreamHooks, clash map[string]bool) bool {
 	start := time.Now()
 	var outB strings.Builder
 	var err error
@@ -309,6 +314,15 @@ func (s *Scheduler) mirrorTo(jctx, ctx context.Context, keys []string, o config.
 			break
 		}
 		for _, h := range all {
+			if _, isSet := s.cfg.Load().ServerFolder(h); isSet {
+				if !clash[h] {
+					clash[h] = true
+					s.log.Error("mirror: a client uses the name of a folder set, not copied", "host", h)
+					s.alert("a client is using a folder set's name", fmt.Sprintf(
+						"%s: a client backs up under this name, which is also a folder set of this server. Its snapshots are NOT mirrored offsite until the client or the folder set is renamed.", h))
+				}
+				continue
+			}
 			if slices.Contains(s.offsiteFor(h), o.ID) {
 				hosts = append(hosts, h)
 			}

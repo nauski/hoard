@@ -286,3 +286,36 @@ func TestPurgePathOfFolderSetSkipsHot(t *testing.T) {
 		}
 	}
 }
+
+// A host in a hot repository that carries a folder set's name is never
+// copied offsite: there its snapshots would mix with the set's own and be
+// expired with them. It is alerted instead, once per mirror run.
+func TestMirrorSkipsHotHostNamedLikeAFolderSet(t *testing.T) {
+	s, lines := fakeRestic(t, "a", "b")
+	note := &recordingNotifier{}
+	s.SetNotifier(note)
+	s.cfg.Update(func(c *config.Config) {
+		c.ServerFolders = []config.ServerFolders{{Name: "h1", Paths: []string{"/srv"}, Storages: []string{"a"}}}
+	})
+	s.cfg.Update(func(c *config.Config) { c.Routing = map[string][]string{"h1": {"a", "b"}, "h2": {"a", "b"}} })
+	s.Mirror(context.Background())
+
+	for _, repo := range []string{"/a", "/b"} {
+		l := copyLine(lines(), repo)
+		if strings.Contains(l, "h1") || !strings.Contains(l, "--host h2") {
+			t.Errorf("copy into %s = %q, want h2 only", repo, l)
+		}
+	}
+	if note.count() != 1 || !strings.Contains(note.calls[0], "h1") || !strings.Contains(note.calls[0], "folder set") {
+		t.Fatalf("alerts = %v, want exactly one saying a client uses the folder set name h1", note.calls)
+	}
+	// Without the clash nothing changes: both hosts are copied, nobody is alerted.
+	s.cfg.Update(func(c *config.Config) { c.ServerFolders = nil })
+	s.Mirror(context.Background())
+	if note.count() != 1 {
+		t.Fatalf("alerted without a clash: %v", note.calls)
+	}
+	if !strings.Contains(strings.Join(lines(), "\n"), "--host h1") {
+		t.Fatal("h1 is not copied once no folder set has its name")
+	}
+}
