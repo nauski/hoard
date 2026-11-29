@@ -281,10 +281,11 @@ different schedules are simply different sets. In the config file this is
 - A run waits for a running mirror, check or other job instead of being skipped;
   while it waits it is listed under Activity and in the status bar and can be
   skipped for that night. A set that is already waiting is not queued twice.
-  The reverse is not true: a mirror, integrity check or restore fire-drill
-  whose time falls into a running server backup is skipped that day, so keep
-  their times clear of long server backups, and do not give a set the same
-  minute as the mirror.
+  The same holds the other way: a timed mirror, integrity check or restore
+  fire-drill that finds a job running waits its turn on the same list, and
+  waiting jobs run in the order they were due. Nothing is recorded while it
+  waits; only if it is still waiting at its next time is that run recorded as
+  failed ("did not run: waited since …") and alerted.
 - Files that cannot be read are a warning with their count, not a failure. A
   selected folder that is missing, or that is a symbolic link (restic would
   store the link alone; select the folder it points to), fails the run before
@@ -535,7 +536,7 @@ is set, never the value.
 
 | Method + path | Purpose |
 |---|---|
-| `GET /api/status` | Running job + **live server-job view** (progress/tail), per-client freshness, verify badge, last result per job, the waiting server backups and the next scheduled job. |
+| `GET /api/status` | Running job + **live server-job view** (progress/tail), per-client freshness, verify badge, last result per job, the waiting jobs and the next scheduled job. |
 | `GET /api/stats` | Repo sizes — logical vs stored (dedup/compression savings). |
 | `GET /api/forecast` | Projected repo-size growth from recorded samples. |
 | `GET /api/snapshots?host=` | Live `restic snapshots` from the hot repo; for a folder set of the server (`host`), its versions from its offsite storage. |
@@ -552,7 +553,7 @@ is set, never the value.
 | `POST /api/restore` | Restore a snapshot / path to a destination. |
 | `POST /api/actions/mirror` · `check` · `server-backup?name=` | Trigger a mirror, an integrity check or a server folder set now (202, or 409 if busy). |
 | `POST /api/actions/cancel` | Cancel the running server job (409 if idle). |
-| `POST /api/actions/skip` | Take a waiting server backup off the waiting list for this time (`{job}`; 404 when it is not waiting). |
+| `POST /api/actions/skip` | Take a waiting job (server backup, timed mirror, check or test restore) off the waiting list for this time (`{job}`; 404 when it is not waiting). |
 | `POST /api/clients/unlock` | Remove stale locks from a host's repository: its repository on this server, or each storage of a folder set (`{host}`). |
 | `POST /api/purge` | Remove a path from one version (`version`) or, only when asked explicitly with `all: true`, from every version of a `host` (required), across hot + every offsite storage. 409 while a job runs. |
 | `POST /api/delete-version` | Delete one whole snapshot (hot + its offsite twins). |
