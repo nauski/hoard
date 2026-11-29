@@ -133,8 +133,6 @@ const isRunning = () => !!(S.status && S.status.live && S.status.live.running);
 // The backups on the server. Reading them asks the server's storage, which can take
 // seconds, so it is a call of its own and a failure keeps the last list.
 const B = { list: null, err: "", at: 0 };
-// The same backup follows a rewrite under a new id: restic keeps the first id in `original`.
-const lineage = s => s.original || s.id;
 async function loadBackups() {
   try {
     const all = await getJSON("/api/snapshots", { timeout: 60000 });

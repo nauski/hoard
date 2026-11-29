@@ -129,6 +129,9 @@
       sync();
       const m = $("#sSaveMsg");
       say(m, "Saving…");
+      const lim = [$("#sUp").value, $("#sDown").value];
+      if (!$("#sRepo").value.trim()) { say(m, "Not saved: the storage address is empty. Type where backups are stored. Nothing was changed.", "err"); saving = false; return; }
+      if (lim.some(x => x !== "" && !(parseInt(x, 10) >= 0))) { say(m, "Not saved: a speed limit must be 0 or a positive number. Nothing was changed.", "err"); saving = false; return; }
       const body = { repository: $("#sRepo").value.trim(), server_url: $("#sServer").value.trim(), password_file: $("#sPw").value.trim(),
         schedule: $("#sSched").value.trim(), paths: clean(L.paths), excludes: clean(L.excludes),
         limit_upload_kibps: parseInt($("#sUp").value, 10) || 0, limit_download_kibps: parseInt($("#sDown").value, 10) || 0,
@@ -139,7 +142,8 @@
       try {
         const saved = await postJSON("/api/config", body);
         L.paths = [...(saved.paths || [])]; L.excludes = [...(saved.excludes || [])]; paintLists();
-        flash(m, "Saved. The new settings are used from the next backup.", "ok");
+        $("#sServer").value = saved.server_url || ""; // what the agent holds: an empty field keeps the saved address
+        flash(m, "Saved. The new settings are used from the next backup." + (!body.server_url && saved.server_url ? " The server's web address was empty, so the address already set (" + T(saved.server_url) + ") is kept." : ""), "ok");
       } catch (e) { say(m, failText(e, "Not saved", "Nothing was changed."), "err"); }
       saving = false;
       refreshStatus();

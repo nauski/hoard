@@ -52,7 +52,7 @@
     const where = serverWords(cfg);
     out.push(where ? html`Backups go to <span class="mono">${T(where)}</span>.` : html`No server address is set yet. <a href="#/settings">Set it in Settings</a>.`);
     if (B.err && !live.running) out.push("The agent could not read the backups from the server when it last asked. The reason is shown under Restore files.");
-    else if (B.at && !live.running) out.push("The server answered " + fmtAgo(new Date(B.at).toISOString()) + ".");
+    else if (B.at && !live.running) out.push("The list of backups was last read from the server " + fmtAgo(new Date(B.at).toISOString()) + ".");
     else if (live.running) out.push("A backup is sending data to it now.");
     if (st.next_run && okTime(st.next_run)) out.push("Next backup: " + fmtWhen(st.next_run) + ".");
     else out.push("No schedule is set, so a backup runs only when you start one.");
@@ -60,6 +60,13 @@
     return html`${out.map((x, i) => html`${i ? " " : ""}${x}`)}`;
   }
 
+  // restic reports some errors as a JSON line ({"message_type":"exit_error","message":"Fatal: ..."}), usually after
+  // a prefix. Returns the human message of such text, or "" when the text is not that.
+  function resticMessage(text) {
+    const s = String(text || ""), i = s.indexOf("{");
+    if (i < 0) return "";
+    try { const j = JSON.parse(s.slice(i)); return j && typeof j.message === "string" ? j.message : ""; } catch (e) { return ""; }
+  }
   // Why a backup failed, in words: the likely cause and the next step. The error text itself is shown too.
   function whyFailed(msg) {
     const m = String(msg || "").toLowerCase();
@@ -216,7 +223,8 @@
         }
         parts.push(html`<div class="card-head"><h2>Last backup</h2><span class="chip">${dot(state.d)} ${state.w}</span></div>
           <div class="stats">${facts.map(f => html`<div><div class="stat-num">${f[1]}</div><div class="stat-lbl">${f[0]}</div></div>`)}</div>
-          ${!lr.ok && !stopped(lr) ? html`<div class="attention bad"><h2>What happened</h2><p>${whyFailed(lr.message)}</p><p>The error it reported:</p><pre class="errbox">${T(lr.message || "no error text")}</pre>
+          ${!lr.ok && !stopped(lr) ? html`<div class="attention bad"><h2>What happened</h2><p>${whyFailed(lr.message)}</p><p>The error it reported:</p><pre class="errbox">${T(resticMessage(lr.message) || lr.message || "no error text")}</pre>
+            ${resticMessage(lr.message) ? html`<details class="warns"><summary>The raw error text</summary><pre class="log">${T(lr.message)}</pre></details>` : ""}
             <p>Next step: make sure the server is on and the address under <a href="#/settings">Settings</a> is right, then press Back up now to try again. If it keeps failing, look at the server's Activity page.</p></div>` : ""}
           ${stopped(lr) ? html`<p class="hint">You stopped this backup. What was already sent stays on the server; the next backup continues from there.</p>` : ""}
           ${nWarn ? html`<details class="warns"><summary>${plural(nWarn, "file", "files")} could not be read (changing or unreadable during the backup)</summary><pre class="log">${warns.map(T).join("\n")}</pre></details>` : ""}`);
@@ -312,9 +320,11 @@
       if (run.controlling || !run.el) return;
       run.controlling = true;
       const m = $("[data-msg]", run.el);
-      try { await postJSON("/api/backup/" + action); flash(m, action === "pause" ? "Paused." : "Resumed.", "ok"); } catch (e) { flash(m, "Not done: " + T(e.message), "err"); }
+      let res = ["Not done", "err"];
+      try { await postJSON("/api/backup/" + action); res = [action === "pause" ? "Paused." : "Resumed.", "ok"]; } catch (e) { res = ["Not done: " + T(e.message), "err"]; }
       run.controlling = false;
-      await refreshStatus();
+      await refreshStatus(); // the repaint clears the message of the old state, so the answer is shown after it
+      if (!v.closed && run.el) flash($("[data-msg]", run.el), res[0], res[1]);
     };
     v.act("pause", control("pause"));
     v.act("resume", control("resume"));

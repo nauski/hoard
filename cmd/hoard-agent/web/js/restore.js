@@ -26,6 +26,9 @@
   const changedText = what => "This backup changed while the question was open. Nothing was " + what + ". Check the list and try again.";
 
   function parentDir(d) { const i = d.replace(/\/+$/, "").lastIndexOf("/"); return i <= 0 ? "/" : d.slice(0, i); }
+  // A rewrite (a delete inside a backup) gives it a new id and records the id it had as `original`:
+  // so a backup is followed through one rewrite by that id (restic does not keep the first id through two).
+  const isOrWas = (s, id) => s.id === id || s.original === id;
   const norm = p => String(p).replace(/\/+$/, "") || "/";
   // A backup of the list by full id, short id or a prefix that names exactly one.
   function findSnap(list, id) {
@@ -87,7 +90,7 @@
     const FD = { state: "none", list: [], q: "", err: "", token: 0 };
     const WORK = { files: new Set(), versions: new Set() }; // being deleted on the server right now
     const busy = new Set();
-    let curFull = "", curKey = "";   // the full id of the open backup and the id it is followed by through rewrites
+    let curFull = "";                // the full id of the open backup
     let delBase = null;              // the file the delete dialog was opened for
     let pending = null;              // a restore this page started and has not yet reported on
 
@@ -132,17 +135,24 @@
     }
     // The body the agent expects: the page's intent is "all" (no version) or this one backup (its full id).
     const bodyOf = op => op.kind === "version" ? { id: op.id } : op.all ? { path: op.path } : { path: op.path, version: op.id };
-    // Re-checks and sends. Returns true once the server has answered 202, else false (fail got the reason).
+    // The agent or the server refused: nothing was started. Every other failure (the agent's 15 s limit to the
+    // server, a server error, no answer at all) can follow a delete that DID start, so its outcome is unknown.
+    const refused = e => e.status === 400 || e.status === 404 || e.status === 409 || (e.status === 502 && /^no server URL/.test(e.message));
+    // Re-checks and sends. Returns true once the server has answered 202, a string when the answer was lost
+    // (a string saying why; follow then reads the backups to find out), false when nothing was sent (fail got the reason).
     async function startJob(op, fail) {
       if (!complete(op)) { fail("This delete is incomplete, so nothing was sent. Nothing was deleted. Check the list and try again."); return false; }
       if (!stillThere(op)) { fail(changedText("deleted")); return false; }
-      try { await postJSON(op.url, bodyOf(op), SLOW); } catch (e) { fail(failText(e, "Could not delete it", "Nothing was deleted.")); return false; }
+      try { await postJSON(op.url, bodyOf(op), SLOW); } catch (e) {
+        if (refused(e)) { fail(failText(e, "Could not delete it", "Nothing was deleted.")); return false; }
+        return e.network ? "The agent did not answer" : "The agent reported an error (" + showText(e.message) + ")";
+      }
       return true;
     }
-    // After the server's 202: show it as in progress and read the backups until the data says it is gone.
-    async function follow(op) {
+    // After the server's 202 (or a lost answer): show it as in progress and read the backups until the data says it is gone.
+    async function follow(op, why) {
       if (op.kind === "version") WORK.versions.add(op.id); else WORK.files.add(op.path);
-      msg("Deleting " + (op.kind === "version" ? "the backup of " + op.when : op.dPath) + "… The server is doing it; this page reads the backups again until it is gone, and says so here.");
+      msg((why ? why + ", so it is not known whether the delete started or finished. " : "") + "Deleting " + (op.kind === "version" ? "the backup of " + op.when : op.dPath) + "… This page reads the backups again until it is gone, and says so here.");
       paintVersions(); paintFiles();
       let result = "unknown";
       for (let i = 0; i < WAIT / 3 && !v.closed; i++) {
@@ -167,8 +177,8 @@
     }
     // "gone" only when the data shows it: the backup is not listed, or no backup still has the file.
     async function confirmGone(op) {
-      if (op.kind === "version") return list().some(s => lineage(s) === op.key) ? "present" : "gone";
-      const targets = op.all ? list() : list().filter(s => lineage(s) === op.key);
+      if (op.kind === "version") return list().some(s => isOrWas(s, op.id)) ? "present" : "gone";
+      const targets = op.all ? list() : list().filter(s => isOrWas(s, op.id));
       if (!targets.length) return "unknown"; // the backup it was deleted from is not listed any more: say nothing about the file
       for (const s of targets) {
         const r = await presence(s.id, op.path);
@@ -218,11 +228,10 @@
           if (routeId && !s) { F.state = "gone"; F.note = "This backup is not in the list of backups below. It may have been deleted; pick one from the list."; history.replaceState(null, "", link("restore")); }
           else if (s) { curFull = s.id; F.state = "loading"; files = true; }
         } else if (curFull && !cur()) {
-          const moved = afterRewrite && curKey ? l.find(s => lineage(s) === curKey) : null;
+          const moved = afterRewrite ? l.find(s => s.original === curFull) : null;
           if (moved) { curFull = moved.id; files = true; }
           else { F.token++; F.state = "gone"; curFull = ""; F.note = "This backup is not in the list of backups below any more. It may have been deleted or rewritten; pick it again from the list."; history.replaceState(null, "", link("restore")); }
         }
-        if (cur()) curKey = lineage(cur());
         const sig = l.map(s => s.id + "|" + (s.tags || []).join(",")).join(";");
         if (sig !== V.sig || B.err) { V.sig = sig; cancelAsks(); paintVersions(); }
         paintFiles();
@@ -351,10 +360,11 @@
       if (busy.has("op")) return;
       const s = list().find(x => x.id === btn.dataset.fid), row = btn.closest(".vrow");
       if (!s) { msg(changedText("restored"), "err"); return; }
-      const op = Object.freeze({ id: s.id, when: fmtWhen(s.time) });
+      if (!FULL.test(s.id)) { msg(changedText("restored"), "err"); return; }
+      const op = Object.freeze({ id: s.id, when: fmtWhen(s.time), where: (s.paths || []).length ? listWords(s.paths.map(T)) : "the folders it backed up" });
       busy.add("op");
       try {
-        const yes = await ask($(".vsub", row), { text: html`Restore the backup of ${op.when} in place? This OVERWRITES the files on this machine that differ from that backup, wherever they are now, as they were in that backup. Files that are not in the backup are left alone. This cannot be undone.`, yes: "Overwrite the files on this machine", danger: true });
+        const yes = await ask($(".vsub", row), { text: html`Restore the backup of ${op.when} in place? This OVERWRITES the files in ${op.where} on this machine that differ from that backup; they become what they were in that backup. Files that are not in the backup are left alone. This cannot be undone.`, yes: "Overwrite the files on this machine", danger: true });
         if (v.closed) return;
         paintVersions();
         if (yes === null) { msg(changedText("restored"), "err"); return; }
@@ -368,7 +378,7 @@
       if (busy.has("op")) return;
       const s = list().find(x => x.id === btn.dataset.fid), row = btn.closest(".vrow");
       if (!s) { msg(changedText("deleted"), "err"); return; }
-      const op = Object.freeze({ kind: "version", url: "/api/delete-version", id: s.id, key: lineage(s), when: fmtWhen(s.time) });
+      const op = Object.freeze({ kind: "version", url: "/api/delete-version", id: s.id, when: fmtWhen(s.time) });
       busy.add("op");
       try {
         const yes = await ask($(".vsub", row), { text: html`Delete the whole backup of ${op.when} from the server and from every offsite storage? Other backups are not affected. This cannot be undone.`, yes: "Delete this backup", danger: true });
@@ -376,7 +386,8 @@
         paintVersions();
         if (yes === null) { msg(changedText("deleted"), "err"); return; }
         if (!yes) return;
-        if (await startJob(op, t => msg(t, "err")) && !v.closed) await follow(op);
+        const started = await startJob(op, t => msg(t, "err"));
+        if (started && !v.closed) await follow(op, started === true ? "" : started);
       } finally { busy.delete("op"); }
     });
 
@@ -422,7 +433,7 @@
       const snap = cur();
       if (!snap || F.state !== "ok") { msg(changedText("deleted"), "err"); return; }
       const path = btn.dataset.path, name = btn.dataset.name;
-      delBase = Object.freeze({ id: snap.id, key: lineage(snap), when: fmtWhen(snap.time), path, name, type: btn.dataset.type, dPath: T(path), dName: T(name), marked: T(path) !== path || T(name) !== name });
+      delBase = Object.freeze({ id: snap.id, when: fmtWhen(snap.time), path, name, type: btn.dataset.type, dPath: T(path), dName: T(name), marked: T(path) !== path || T(name) !== name });
       $("#rDelPath").textContent = delBase.dPath;
       $("#rDelName").textContent = delBase.dName;
       setHTML($("#rDelOne"), scopeText(delBase, false));
@@ -460,7 +471,7 @@
         if (!started || v.closed) return;
         lockForm(false);
         dlg().close();
-        await follow(op);
+        await follow(op, started === true ? "" : started);
       } finally { if (!v.closed) lockForm(false); busy.delete("op"); }
     });
     $("#rDelConfirm").addEventListener("input", () => say($("#rDelMsg"), ""));
