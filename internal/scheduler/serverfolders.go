@@ -2,7 +2,9 @@ package scheduler
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nauski/hoard/internal/config"
@@ -126,4 +128,86 @@ func (s *Scheduler) FolderRepo(host string) (*restic.Client, config.Offsite, boo
 		}
 	}
 	return nil, config.Offsite{}, false
+}
+
+// folderSnapshot finds snapID (short or full) among host's snapshots in repo.
+// It is what stops a request from reaching another host's snapshot through a
+// folder set's name.
+func folderSnapshot(ctx context.Context, repo *restic.Client, host, snapID string) (restic.Snapshot, error) {
+	snaps, err := repo.Snapshots(ctx)
+	if err != nil {
+		return restic.Snapshot{}, err
+	}
+	for _, sn := range snaps {
+		if sn.Hostname == host && snapID != "" && strings.HasPrefix(sn.ID, snapID) {
+			return sn, nil
+		}
+	}
+	return restic.Snapshot{}, fmt.Errorf("snapshot %s is not a version of %s", snapID, host)
+}
+
+// DeleteFolderSnapshot deletes one version of a folder set on the storage its
+// versions are read from (see FolderRepo) and prunes there. The set's
+// snapshots on other storages are separate backups and are left alone.
+func (s *Scheduler) DeleteFolderSnapshot(ctx context.Context, host, snapID string) error {
+	repo, o, ok := s.FolderRepo(host)
+	if !ok {
+		return fmt.Errorf("%s is not a folder set with an offsite storage", host)
+	}
+	if !s.acquire("delete-version") {
+		return fmt.Errorf("busy: %s is running", s.Running())
+	}
+	defer s.release()
+
+	start := time.Now()
+	sn, err := folderSnapshot(ctx, repo, host, snapID)
+	if err != nil {
+		return s.finishDelete(start, "", err, "delete on "+o.Label+" failed")
+	}
+	_ = repo.Unlock(ctx)
+	out, err := repo.ForgetSnapshot(ctx, sn.ID)
+	if err == nil {
+		_, err = repo.Prune(ctx)
+	}
+	msg := "deleted version " + snapID + " of " + host + " on " + o.Label
+	if err != nil {
+		msg = "delete on " + o.Label + " failed"
+	}
+	err = s.finishDelete(start, strings.TrimSpace(out), err, msg)
+	s.RefreshFolders(ctx)
+	return err
+}
+
+// PurgeFolderPathInVersion removes targetPath from one version of a folder
+// set on the storage its versions are read from, then prunes there.
+func (s *Scheduler) PurgeFolderPathInVersion(ctx context.Context, host, snapID, targetPath string) error {
+	if strings.TrimSpace(targetPath) == "" || snapID == "" {
+		return fmt.Errorf("missing version or path")
+	}
+	repo, o, ok := s.FolderRepo(host)
+	if !ok {
+		return fmt.Errorf("%s is not a folder set with an offsite storage", host)
+	}
+	if !s.acquire("purge") {
+		return fmt.Errorf("busy: %s is running", s.Running())
+	}
+	defer s.release()
+
+	start := time.Now()
+	sn, err := folderSnapshot(ctx, repo, host, snapID)
+	if err != nil {
+		return s.finishPurge(start, "", err, "purge on "+o.Label+" failed")
+	}
+	_ = repo.Unlock(ctx)
+	out, err := repo.RewriteExcludePathSnap(ctx, sn.ID, targetPath)
+	if err == nil {
+		_, err = repo.Prune(ctx)
+	}
+	msg := fmt.Sprintf("removed %q from version %s of %s on %s", targetPath, snapID, host, o.Label)
+	if err != nil {
+		msg = "purge on " + o.Label + " failed"
+	}
+	err = s.finishPurge(start, strings.TrimSpace(out), err, msg)
+	s.RefreshFolders(ctx)
+	return err
 }

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/nauski/hoard/internal/config"
+	"github.com/nauski/hoard/internal/restic"
 )
 
 // cleanFolders normalises posted folder sets: trimmed names and schedules,
@@ -119,4 +121,18 @@ func (s *Server) handleServerBackupNow(w http.ResponseWriter, r *http.Request) {
 	}
 	go s.sched.ServerBackup(context.Background(), name)
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "started", "job": "server-backup:" + name})
+}
+
+// repoFor picks the repository a browse request reads from: the offsite
+// repository of a folder set when host names one, else the hot repository
+// that holds snapshot id (clients, as before).
+func (s *Server) repoFor(ctx context.Context, host, id string) (*restic.Client, error) {
+	if _, isSet := s.cfg.Load().ServerFolder(host); isSet {
+		repo, _, ok := s.sched.FolderRepo(host)
+		if !ok {
+			return nil, errors.New("this folder set has no offsite storage")
+		}
+		return repo, nil
+	}
+	return s.hot().ForSnapshot(ctx, id)
 }

@@ -254,6 +254,27 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSnapshots(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
+	// A folder set of this server has no hot copy: its versions come from the
+	// offsite repository that holds them.
+	if host := r.URL.Query().Get("host"); host != "" {
+		if _, isSet := s.cfg.Load().ServerFolder(host); isSet {
+			out := []restic.Snapshot{}
+			if repo, _, ok := s.sched.FolderRepo(host); ok {
+				snaps, err := repo.Snapshots(ctx)
+				if err != nil {
+					writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+					return
+				}
+				for _, sn := range snaps {
+					if sn.Hostname == host {
+						out = append(out, sn)
+					}
+				}
+			}
+			writeJSON(w, http.StatusOK, out)
+			return
+		}
+	}
 	snaps, err := s.hot().Snapshots(ctx)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
@@ -398,7 +419,7 @@ func (s *Server) handleForecast(w http.ResponseWriter, r *http.Request) {
 	}{forecast.Project(samples, horizon, time.Now()), stores})
 }
 
-// handleLs lists one directory level inside a snapshot (hot repo).
+// handleLs lists one directory level inside a snapshot (hot repo; the offsite repository for a folder set of this server, named by host).
 func (s *Server) handleLs(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
 	if id == "" {
@@ -407,7 +428,7 @@ func (s *Server) handleLs(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	repo, err := s.hot().ForSnapshot(ctx, id)
+	repo, err := s.repoFor(ctx, r.URL.Query().Get("host"), id)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
@@ -420,7 +441,7 @@ func (s *Server) handleLs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, entries)
 }
 
-// handleDiff compares two snapshots (hot repo) and returns a capped list of
+// handleDiff compares two snapshots (hot repo; the offsite repository for a folder set of this server, named by host) and returns a capped list of
 // changed paths plus summary statistics. Read-only.
 func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 	a, b := r.URL.Query().Get("a"), r.URL.Query().Get("b")
@@ -430,7 +451,7 @@ func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	repo, err := s.hot().ForSnapshot(ctx, a)
+	repo, err := s.repoFor(ctx, r.URL.Query().Get("host"), a)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
@@ -443,7 +464,7 @@ func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, d)
 }
 
-// handleDownload streams a single file from a snapshot (hot repo) as a download.
+// handleDownload streams a single file from a snapshot (hot repo; the offsite repository for a folder set of this server, named by host) as a download.
 func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
 	p := r.URL.Query().Get("path")
@@ -455,7 +476,7 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", "attachment; filename=\""+name+"\"")
 	ctx := r.Context()
-	repo, err := s.hot().ForSnapshot(ctx, id)
+	repo, err := s.repoFor(ctx, r.URL.Query().Get("host"), id)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
@@ -480,11 +501,15 @@ func (s *Server) handlePurge(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing path"})
 		return
 	}
+	_, isSet := s.cfg.Load().ServerFolder(req.Host)
 	go func() {
 		var err error
-		if req.Version != "" {
+		switch {
+		case isSet && req.Version != "":
+			err = s.sched.PurgeFolderPathInVersion(context.Background(), req.Host, req.Version, req.Path)
+		case req.Version != "":
 			err = s.sched.PurgePathInVersion(context.Background(), req.Version, req.Path)
-		} else {
+		default: // all versions; for a folder set PurgePath skips the hot step
 			err = s.sched.PurgePath(context.Background(), req.Host, req.Path)
 		}
 		if err != nil {
@@ -497,21 +522,29 @@ func (s *Server) handlePurge(w http.ResponseWriter, r *http.Request) {
 // handleDeleteVersion deletes one whole snapshot (hot + offsite twins).
 func (s *Server) handleDeleteVersion(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ID string `json:"id"`
+		ID   string `json:"id"`
+		Host string `json:"host"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing snapshot id"})
 		return
 	}
+	_, isSet := s.cfg.Load().ServerFolder(req.Host)
 	go func() {
-		if err := s.sched.DeleteSnapshot(context.Background(), req.ID); err != nil {
+		var err error
+		if isSet {
+			err = s.sched.DeleteFolderSnapshot(context.Background(), req.Host, req.ID)
+		} else {
+			err = s.sched.DeleteSnapshot(context.Background(), req.ID)
+		}
+		if err != nil {
 			s.log.Error("delete version failed", "err", err)
 		}
 	}()
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "started", "id": req.ID})
 }
 
-// handleFind searches one host's hot-repo snapshots for a file-name pattern and
+// handleFind searches one host's snapshots (hot repo; the offsite repository for a folder set of this server, named by host) for a file-name pattern and
 // returns each match's history (last version that has it, when it vanished).
 // Read-only; walks every snapshot, so it can take minutes on a large repo.
 func (s *Server) handleFind(w http.ResponseWriter, r *http.Request) {
@@ -522,7 +555,16 @@ func (s *Server) handleFind(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
-	found, err := s.hot().ForHost(ctx, host).FindTimeline(ctx, host, q)
+	repo := s.hot().ForHost(ctx, host)
+	if _, isSet := s.cfg.Load().ServerFolder(host); isSet {
+		fr, _, ok := s.sched.FolderRepo(host)
+		if !ok {
+			writeJSON(w, http.StatusOK, []restic.Found{})
+			return
+		}
+		repo = fr
+	}
+	found, err := repo.FindTimeline(ctx, host, q)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
@@ -534,8 +576,9 @@ func (s *Server) handleFind(w http.ResponseWriter, r *http.Request) {
 // back to normal retention. The snapshot gets a new ID (restic rewrites it).
 func (s *Server) handleUntag(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ID  string `json:"id"`
-		Tag string `json:"tag"`
+		ID   string `json:"id"`
+		Tag  string `json:"tag"`
+		Host string `json:"host"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ID == "" ||
 		(req.Tag != restic.TagPin && req.Tag != restic.TagHold) {
@@ -544,7 +587,7 @@ func (s *Server) handleUntag(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	repo, err := s.hot().ForSnapshot(ctx, req.ID)
+	repo, err := s.repoFor(ctx, req.Host, req.ID)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
@@ -552,6 +595,9 @@ func (s *Server) handleUntag(w http.ResponseWriter, r *http.Request) {
 	if err := repo.Tag(ctx, req.ID, nil, []string{req.Tag}); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
+	}
+	if _, isSet := s.cfg.Load().ServerFolder(req.Host); isSet {
+		go s.sched.RefreshFolders(context.Background()) // the snapshot has a new id now
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

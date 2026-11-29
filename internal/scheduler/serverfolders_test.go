@@ -175,3 +175,82 @@ func TestRefreshFoldersKeepsRowWhenStorageUnreachable(t *testing.T) {
 		t.Fatalf("row after an unreachable storage = %+v, want it unchanged", got)
 	}
 }
+
+func TestDeleteFolderSnapshotOnlyTouchesItsOwnVersions(t *testing.T) {
+	ctx := context.Background()
+	s, repos := folderSched(t, "a")
+	s.cfg.Update(func(c *config.Config) {
+		c.ServerFolders = []config.ServerFolders{{Name: "nas", Storages: []string{"a"}}}
+	})
+	src := srcDir(t)
+	for _, h := range []string{"nas", "nas", "other"} {
+		if _, _, err := repos["a"].Backup(ctx, []string{src}, nil, h, nil, restic.BackupHooks{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := hostSnaps(t, repos["a"], "other")[0]
+	if err := s.DeleteFolderSnapshot(ctx, "nas", other.ShortID); err == nil {
+		t.Fatal("deleted another host's snapshot through the folder set")
+	}
+	if len(hostSnaps(t, repos["a"], "other")) != 1 {
+		t.Fatal("the other host's snapshot is gone")
+	}
+	if err := s.DeleteFolderSnapshot(ctx, "client", other.ShortID); err == nil {
+		t.Fatal("a host that is not a folder set was accepted")
+	}
+
+	mine := hostSnaps(t, repos["a"], "nas")
+	if err := s.DeleteFolderSnapshot(ctx, "nas", mine[0].ShortID); err != nil {
+		t.Fatal(err)
+	}
+	left := hostSnaps(t, repos["a"], "nas")
+	if len(left) != 1 || left[0].ID != mine[1].ID {
+		t.Fatalf("versions left = %+v, want only %s", left, mine[1].ShortID)
+	}
+	if r := s.store.Snapshot().LastByJob["delete-version"]; !r.OK || !strings.Contains(r.Message, "A storage") {
+		t.Fatalf("job = %+v", r)
+	}
+	if row := s.store.Snapshot().Clients["nas"]; row.SnapshotID != mine[1].ShortID {
+		t.Fatalf("freshness row not refreshed after the delete: %+v", row)
+	}
+	if s.Running() != "" {
+		t.Fatal("job lock left behind")
+	}
+}
+
+func TestPurgeFolderPathInVersion(t *testing.T) {
+	ctx := context.Background()
+	s, repos := folderSched(t, "a")
+	s.cfg.Update(func(c *config.Config) {
+		c.ServerFolders = []config.ServerFolders{{Name: "nas", Storages: []string{"a"}}}
+	})
+	src := srcDir(t) // holds f.txt
+	if err := os.WriteFile(filepath.Join(src, "keep.txt"), []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := repos["a"].Backup(ctx, []string{src}, nil, "nas", nil, restic.BackupHooks{}); err != nil {
+		t.Fatal(err)
+	}
+	id := hostSnaps(t, repos["a"], "nas")[0].ShortID
+	if err := s.PurgeFolderPathInVersion(ctx, "nas", id, filepath.Join(src, "f.txt")); err != nil {
+		t.Fatal(err)
+	}
+	snaps := hostSnaps(t, repos["a"], "nas")
+	if len(snaps) != 1 {
+		t.Fatalf("snapshots after the rewrite = %d, want 1", len(snaps))
+	}
+	files, err := repos["a"].ListFiles(ctx, snaps[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, f := range files {
+		names = append(names, f.Name)
+	}
+	if !slices.Equal(names, []string{"keep.txt"}) {
+		t.Fatalf("files in the version = %v, want only keep.txt", names)
+	}
+	if r := s.store.Snapshot().LastByJob["purge"]; !r.OK {
+		t.Fatalf("job = %+v", r)
+	}
+}

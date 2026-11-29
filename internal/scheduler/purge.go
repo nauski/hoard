@@ -14,7 +14,8 @@ import (
 // prunes them to actually reclaim space. Running everywhere is what makes the
 // deletion stick: purging only offsite would let the next mirror re-copy the
 // path from hot; purging only hot would leave the data occupying the storage. Serialized against the
-// scheduler's other jobs.
+// scheduler's other jobs. For a folder set of this server (no hot copy) only the
+// offsite storages are rewritten.
 func (s *Scheduler) PurgePath(ctx context.Context, host, targetPath string) error {
 	if strings.TrimSpace(targetPath) == "" {
 		return fmt.Errorf("empty path")
@@ -35,14 +36,18 @@ func (s *Scheduler) PurgePath(ctx context.Context, host, targetPath string) erro
 		return err
 	}
 
-	// Hot first (the source of truth), then each offsite storage.
-	hotRepo := s.hot.ForHost(ctx, host)
-	_ = hotRepo.Unlock(ctx)
-	if err := run("rewrite hot", func() (string, error) { return hotRepo.RewriteExcludePath(ctx, host, targetPath) }); err != nil {
-		return s.finishPurge(start, b.String(), err, "hot rewrite failed")
-	}
-	if err := run("prune hot", func() (string, error) { return hotRepo.Prune(ctx) }); err != nil {
-		return s.finishPurge(start, b.String(), err, "hot prune failed")
+	// Hot first (the source of truth), then each offsite storage. A folder set
+	// of this server has no hot copy, so that step is left out for it.
+	_, isSet := s.cfg.Load().ServerFolder(host)
+	if !isSet {
+		hotRepo := s.hot.ForHost(ctx, host)
+		_ = hotRepo.Unlock(ctx)
+		if err := run("rewrite hot", func() (string, error) { return hotRepo.RewriteExcludePath(ctx, host, targetPath) }); err != nil {
+			return s.finishPurge(start, b.String(), err, "hot rewrite failed")
+		}
+		if err := run("prune hot", func() (string, error) { return hotRepo.Prune(ctx) }); err != nil {
+			return s.finishPurge(start, b.String(), err, "hot prune failed")
+		}
 	}
 	var failed []string
 	for _, o := range s.cfg.Load().Offsite {
@@ -57,9 +62,16 @@ func (s *Scheduler) PurgePath(ctx context.Context, host, targetPath string) erro
 		}
 	}
 
+	where := "(hot + offsite)"
+	if isSet {
+		where = "(every offsite storage)"
+	}
 	err := s.finishPurge(start, b.String(), failedErr(failed),
-		doneMsg(failed, fmt.Sprintf("purged %q from all versions of %s (hot + offsite)", targetPath, host)))
+		doneMsg(failed, fmt.Sprintf("purged %q from all versions of %s %s", targetPath, host, where)))
 	s.RefreshClients(ctx)
+	if isSet {
+		s.RefreshFolders(ctx) // a rewrite gives the snapshots new ids
+	}
 	return err
 }
 

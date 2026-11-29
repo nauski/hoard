@@ -262,3 +262,27 @@ func TestNoRetentionOnUnusedStorage(t *testing.T) {
 		}
 	}
 }
+
+// A folder set has no hot copy: purging one of its paths from all versions
+// must not rewrite or prune a hot repository, and still reaches every storage.
+func TestPurgePathOfFolderSetSkipsHot(t *testing.T) {
+	s, lines := fakeRestic(t, "a", "b")
+	s.cfg.Update(func(c *config.Config) {
+		c.ServerFolders = []config.ServerFolders{{Name: "set", Storages: []string{"a"}}}
+	})
+	if err := s.PurgePath(context.Background(), "set", "/secret"); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range lines() {
+		if strings.HasPrefix(l, "/hot ") && (strings.Contains(l, " rewrite ") || strings.Contains(l, " prune")) {
+			t.Errorf("hot repository touched: %s", l)
+		}
+	}
+	for _, repo := range []string{"/a", "/b"} {
+		if !slices.ContainsFunc(lines(), func(l string) bool {
+			return strings.HasPrefix(l, repo+" ") && strings.Contains(l, " rewrite --forget --host set ")
+		}) {
+			t.Errorf("no rewrite against %s", repo)
+		}
+	}
+}
