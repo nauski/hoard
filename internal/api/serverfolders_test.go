@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -392,7 +393,7 @@ func TestServerCheckAcceptsAFolderAndRefusesTheRest(t *testing.T) {
 	}
 	for _, tc := range []struct{ p, want string }{
 		{filepath.Join(root, "file.txt"), "is not a folder"},
-		{filepath.Join(root, "escape"), "symbolic link"},
+		{filepath.Join(root, "escape"), "outside the source root"},
 		{"one", "not absolute"},
 		{"/", "outside the source root"},
 	} {
@@ -406,5 +407,61 @@ func TestServerCheckAcceptsAFolderAndRefusesTheRest(t *testing.T) {
 	}
 	if w := getReq(srv.handleServerCheck, "/api/server/check"); w.Code != http.StatusBadRequest {
 		t.Errorf("no path: %d", w.Code)
+	}
+}
+
+// Whatever lies outside the source root must not be told apart: an existing
+// folder, a missing one, a link outside, a link inside that leads out, and a
+// path that climbs out all get the same status and the same text.
+func TestCheckAndBrowseDoNotRevealWhatLiesOutsideTheRoot(t *testing.T) {
+	srv, _, _, root := folderServer(t)
+	outLink := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink("/etc", outLink); err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{"/etc", "/definitely/not/here", outLink, filepath.Join(root, "escape"), root + "/../x"}
+	var checkWant, browseWant string
+	for i, p := range paths {
+		w := getReq(srv.handleServerCheck, "/api/server/check?path="+url.QueryEscape(p))
+		var got struct {
+			OK    bool
+			Error string
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.OK {
+			t.Fatalf("check %q: %d %s", p, w.Code, w.Body)
+		}
+		bw := getReq(srv.handleServerBrowse, "/api/server/browse?dir="+url.QueryEscape(p))
+		cur := strconv.Itoa(w.Code) + got.Error
+		bcur := strconv.Itoa(bw.Code) + bw.Body.String()
+		if i == 0 {
+			checkWant, browseWant = cur, bcur
+			if !strings.Contains(got.Error, "outside the source root") {
+				t.Fatalf("check %q: error %q", p, got.Error)
+			}
+			continue
+		}
+		if cur != checkWant {
+			t.Errorf("check %q: %q differs from %q", p, cur, checkWant)
+		}
+		if bcur != browseWant {
+			t.Errorf("browse %q: %q differs from %q", p, bcur, browseWant)
+		}
+	}
+	// Inside the root the specific answers remain.
+	for _, tc := range []struct{ p, want string }{
+		{filepath.Join(root, "nope"), "does not exist"},
+		{filepath.Join(root, "file.txt"), "is not a folder"},
+	} {
+		w := getReq(srv.handleServerCheck, "/api/server/check?path="+url.QueryEscape(tc.p))
+		if !strings.Contains(w.Body.String(), tc.want) {
+			t.Errorf("%q: %s, want %q", tc.p, w.Body, tc.want)
+		}
+	}
+	if err := os.Symlink(filepath.Join(root, "one"), filepath.Join(root, "inlink")); err != nil {
+		t.Fatal(err)
+	}
+	w := getReq(srv.handleServerCheck, "/api/server/check?path="+url.QueryEscape(filepath.Join(root, "inlink")))
+	if !strings.Contains(w.Body.String(), "symbolic link") {
+		t.Errorf("inside link: %s", w.Body)
 	}
 }

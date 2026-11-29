@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -686,6 +687,14 @@ func (s *Scheduler) snapshotCounts(ctx context.Context, before, after restic.Sna
 	return int(sb.TotalFileCount), sb.TotalSize, int(sa.TotalFileCount), sa.TotalSize, nil
 }
 
+var urlCredentials = regexp.MustCompile(`(://)[^\s/@:]*:[^\s/@]*@`)
+
+// redactURLCredentials replaces user:password@ in any URL of s with ***@, so
+// a repository password in an error text is never stored or shown.
+func redactURLCredentials(s string) string {
+	return urlCredentials.ReplaceAllString(s, "${1}***@")
+}
+
 // hold tags the anomaly's previous snapshot so retention keeps it. Tagging
 // needs an exclusive lock and rewrites the snapshot under a new ID; on failure
 // (e.g. a backup is running, or a stale lock) Held stays false, HoldError says
@@ -695,13 +704,13 @@ func (s *Scheduler) hold(ctx context.Context, a *state.Anomaly, repo *restic.Cli
 	if repo == nil {
 		var err error
 		if repo, err = s.hot.ForSnapshot(ctx, a.PrevID); err != nil {
-			a.HoldError = err.Error()
+			a.HoldError = redactURLCredentials(err.Error())
 			s.log.Warn("could not hold snapshot yet, will retry", "snapshot", a.PrevID, "err", err)
 			return
 		}
 	}
 	if err := repo.Tag(ctx, a.PrevID, []string{restic.TagHold}, nil); err != nil {
-		a.HoldError = err.Error()
+		a.HoldError = redactURLCredentials(err.Error())
 		s.log.Warn("could not hold snapshot yet, will retry", "snapshot", a.PrevID, "err", err)
 		return
 	}

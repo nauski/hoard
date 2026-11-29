@@ -56,26 +56,50 @@ func (c *Config) ServerFoldersOn(storageID string) []ServerFolders {
 	return out
 }
 
-// ResolveInRoot returns p with its symlinks resolved when p is an existing
-// directory inside root (root itself counts). The check runs on the resolved
-// paths, so a symlink that leads out of root is refused.
-func ResolveInRoot(root, p string) (string, error) {
+// ErrOutsideRoot is the one answer for every path that is not inside the
+// source root, whatever is (or is not) at that path, so the root cannot be
+// used to map the rest of the server.
+var ErrOutsideRoot = errors.New("this folder is outside the source root")
+
+func inside(base, p string) bool {
+	return p == base || strings.HasPrefix(p, strings.TrimSuffix(base, "/")+"/")
+}
+
+// gate cleans p and decides lexically, without touching p, whether it is
+// root or below it. It returns the cleaned path and the resolved root.
+func gate(root, p string) (cp, rr string, err error) {
 	if root == "" {
-		return "", errors.New("no source root is configured (set HOARD_SOURCE_ROOT on the server)")
+		return "", "", errors.New("no source root is configured (set HOARD_SOURCE_ROOT on the server)")
 	}
 	if !filepath.IsAbs(p) {
-		return "", fmt.Errorf("path %q is not absolute", p)
+		return "", "", fmt.Errorf("path %q is not absolute", p)
 	}
-	rr, err := filepath.EvalSymlinks(root)
+	rr, err = filepath.EvalSymlinks(root)
 	if err != nil {
-		return "", fmt.Errorf("source root %q cannot be read", root)
+		return "", "", fmt.Errorf("source root %q cannot be read", root)
 	}
-	rp, err := filepath.EvalSymlinks(p)
+	cp = filepath.Clean(p)
+	if !inside(filepath.Clean(root), cp) && !inside(rr, cp) {
+		return "", "", ErrOutsideRoot
+	}
+	return cp, rr, nil
+}
+
+// ResolveInRoot returns p with its symlinks resolved when p is an existing
+// directory inside root (root itself counts). Containment is decided on the
+// cleaned path first, without touching it; then again on the resolved path, so
+// a symlink that leads out of root is refused with the same ErrOutsideRoot.
+func ResolveInRoot(root, p string) (string, error) {
+	cp, rr, err := gate(root, p)
+	if err != nil {
+		return "", err
+	}
+	rp, err := filepath.EvalSymlinks(cp)
 	if err != nil {
 		return "", fmt.Errorf("folder %q does not exist", p)
 	}
-	if rp != rr && !strings.HasPrefix(rp, strings.TrimSuffix(rr, "/")+"/") {
-		return "", fmt.Errorf("folder %q is outside the source root %s", p, root)
+	if !inside(rr, rp) {
+		return "", ErrOutsideRoot
 	}
 	if fi, err := os.Stat(rp); err != nil || !fi.IsDir() {
 		return "", fmt.Errorf("%q is not a folder", p)
@@ -89,10 +113,17 @@ func ResolveInRoot(root, p string) (string, error) {
 // would back up nothing. Links earlier in the path are judged by where they
 // lead, as before.
 func CheckFolder(root, p string) error {
-	if fi, err := os.Lstat(filepath.Clean(p)); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+	cp, rr, err := gate(root, p)
+	if err != nil {
+		return err
+	}
+	if fi, err := os.Lstat(cp); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		if rp, err := filepath.EvalSymlinks(cp); err == nil && !inside(rr, rp) {
+			return ErrOutsideRoot
+		}
 		return fmt.Errorf("folder %q is a symbolic link; select the folder it points to instead", p)
 	}
-	_, err := ResolveInRoot(root, p)
+	_, err = ResolveInRoot(root, p)
 	return err
 }
 

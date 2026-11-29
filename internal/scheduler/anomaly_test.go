@@ -137,3 +137,16 @@ func TestMassDeletionHoldsPreviousSnapshot(t *testing.T) {
 		t.Fatalf("anomaly came back after dismiss: %+v", got)
 	}
 }
+
+func TestRedactURLCredentials(t *testing.T) {
+	for in, want := range map[string]string{
+		"open s3:https://key:sec%2Fret@host:9000/b failed": "open s3:https://***@host:9000/b failed",
+		"rest:http://u:p@a/x and sftp://u:p@b":             "rest:http://***@a/x and sftp://***@b",
+		"git@github.com:x and ssh://user@host/p":           "git@github.com:x and ssh://user@host/p",
+		"no url here":                                      "no url here",
+	} {
+		if got := redactURLCredentials(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+}
