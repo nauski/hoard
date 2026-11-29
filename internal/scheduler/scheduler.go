@@ -240,15 +240,15 @@ func (s *Scheduler) Run(ctx context.Context) {
 
 			if s.cfg.Load().Schedule.Mirror == hhmm {
 				lastFired = stamp
-				go s.Mirror(ctx)
+				go s.runScheduled(ctx, "mirror")
 			}
 			if s.cfg.Load().Schedule.Check == hhmm && s.weekdayOK(now) {
 				lastFired = stamp
-				go s.Check(ctx)
+				go s.runScheduled(ctx, "check")
 			}
 			if s.cfg.Load().Schedule.Verify == hhmm {
 				lastFired = stamp
-				go s.Verify(ctx)
+				go s.runScheduled(ctx, "verify")
 			}
 			// Folder sets due this minute go on the waiting list in config
 			// order and then run one after another; each waits for the job
@@ -283,7 +283,11 @@ func (s *Scheduler) Mirror(ctx context.Context) {
 		return
 	}
 	defer s.release()
+	s.mirror(ctx)
+}
 
+// mirror does the work of Mirror with the job lock held.
+func (s *Scheduler) mirror(ctx context.Context) {
 	jctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	s.beginJob("mirror", cancel)
@@ -487,7 +491,11 @@ func (s *Scheduler) Check(ctx context.Context) {
 		return
 	}
 	defer s.release()
+	s.check(ctx)
+}
 
+// check does the work of Check with the job lock held.
+func (s *Scheduler) check(ctx context.Context) {
 	jctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	s.beginJob("check", cancel)
@@ -825,6 +833,38 @@ func (s *Scheduler) admit(ctx context.Context, job string, wait bool, p prep) er
 		}
 	}()
 	return nil
+}
+
+// runScheduled runs job ("mirror", "check" or "verify") at its time. It does
+// not wait for the job lock: when another job holds it, the run is recorded
+// as failed, "skipped: <job> was running" (for each storage for the copy and
+// the check, as their runs are), and alerted as a failed run of it is. Only
+// this timed path records a skip; started by hand the API answers 409.
+func (s *Scheduler) runScheduled(ctx context.Context, job string) {
+	running, ok := s.tryAcquire(job)
+	if ok {
+		defer s.release()
+		switch job {
+		case "mirror":
+			s.mirror(ctx)
+		case "check":
+			s.check(ctx)
+		case "verify":
+			s.verify(ctx)
+		}
+		return
+	}
+	now := time.Now()
+	msg := "skipped: " + running + " was running"
+	targets := []string{""}
+	if job != "verify" && len(s.cfg.Load().Offsite) > 0 {
+		targets = s.cfg.Load().OffsiteIDs()
+	}
+	for _, t := range targets {
+		s.store.RecordJob(state.JobResult{Job: job, Target: t, StartedAt: now, EndedAt: now, Message: msg})
+	}
+	title := map[string]string{"mirror": "mirror failed", "check": "integrity check failed", "verify": "restore verification FAILED"}[job]
+	s.alert(title, msg)
 }
 
 func (s *Scheduler) release() {

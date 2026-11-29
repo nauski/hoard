@@ -23,6 +23,11 @@ func (s *Scheduler) Verify(ctx context.Context) {
 		return
 	}
 	defer s.release()
+	s.verify(ctx)
+}
+
+// verify does the work of Verify with the job lock held.
+func (s *Scheduler) verify(ctx context.Context) {
 
 	start := time.Now()
 	rec := func(v state.VerifyResult, jobMsg string, jobOK bool) {
