@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/nauski/hoard/internal/config"
+	"github.com/nauski/hoard/internal/restic"
 	"github.com/nauski/hoard/internal/state"
 )
 
@@ -317,5 +318,19 @@ func TestMirrorSkipsHotHostNamedLikeAFolderSet(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(lines(), "\n"), "--host h1") {
 		t.Fatal("h1 is not copied once no folder set has its name")
+	}
+}
+
+// A hold that cannot be set says why; once it is set the reason is cleared.
+func TestHoldRecordsWhyItFailed(t *testing.T) {
+	s, _ := fakeRestic(t, "a")
+	a := &state.Anomaly{PrevID: "abc"}
+	s.hold(context.Background(), a, restic.New(filepath.Join(t.TempDir(), "no-restic"), config.Repo{Repository: "/r"}))
+	if a.Held || a.HoldError == "" {
+		t.Fatalf("after a failed hold: %+v", a)
+	}
+	s.hold(context.Background(), a, restic.New(s.resticBin, config.Repo{Repository: "/a", Password: "x"}))
+	if !a.Held || a.HoldError != "" {
+		t.Fatalf("after a hold that worked: %+v", a)
 	}
 }

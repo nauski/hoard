@@ -12,6 +12,9 @@ type Offsite struct {
 	ID      string `json:"id"`
 	Label   string `json:"label"`
 	Default bool   `json:"default"` // receives hosts that have no routing entry
+	// CapacityGB is the size of the storage in GB (10^9 bytes), for the
+	// dashboard's usage bar and forecast; 0 = not known.
+	CapacityGB int `json:"capacity_gb,omitempty"`
 	Repo
 }
 
@@ -25,8 +28,9 @@ func NewOffsiteID(label string, taken []string) string {
 		base = "storage"
 	}
 	id := base
-	// "hot" is the hot repo's key in /api/stats, so it is always taken.
-	for n := 2; id == "hot" || slices.Contains(taken, id); n++ {
+	// "hot" is the hot repo's key in /api/stats and "new" the dashboard's add
+	// page (#/storage/new), so both are always taken.
+	for n := 2; id == "hot" || id == "new" || slices.Contains(taken, id); n++ {
 		id = base + "-" + strconv.Itoa(n)
 	}
 	return id

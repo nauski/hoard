@@ -94,6 +94,7 @@ func (s *Server) Handler() http.Handler {
 	// Folder picker over the server's own filesystem, inside HOARD_SOURCE_ROOT.
 	// Behind requireAdmin like every dashboard route.
 	mux.HandleFunc("GET /api/server/browse", s.handleServerBrowse)
+	mux.HandleFunc("GET /api/server/check", s.handleServerCheck)
 	mux.HandleFunc("POST /api/actions/cancel", s.handleCancel)
 	mux.HandleFunc("POST /api/actions/skip", s.handleSkip)
 	// Backup browser (reads the fast hot repo; deletes hit hot + offsite).
@@ -116,6 +117,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/clients/config", s.handleSetClientConfig)
 	mux.HandleFunc("POST /api/clients/offsite", s.handleSetClientOffsite)
 	mux.HandleFunc("POST /api/clients/backup", s.handleClientBackup)
+	mux.HandleFunc("POST /api/clients/unlock", s.handleUnlock)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
@@ -210,6 +212,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		wish := s.store.ClientInfoFor(h).OffsiteWish
 		sc := statusClient{Client: c, Offsite: cfg.OffsiteFor(h, wish), OffsiteWish: wish}
 		sc.HotOnly = len(sc.Offsite) == 0
+		sc.Schedule = clientSchedule(cfg.Clients[h], s.store.ClientInfoFor(h))
 		if routed, ok := cfg.Routing[h]; ok {
 			sc.OffsiteServer = append([]string{}, routed...)
 		}
@@ -677,4 +680,20 @@ func legacyJobs(jobs map[string]state.JobResult, cfg *config.Config) map[string]
 		out[state.JobKey(j, cfg.Offsite[0].ID)] = old
 	}
 	return out
+}
+
+// clientSchedule is a machine's backup schedule as far as the server knows
+// it: what the machine last reported running, else what is saved here for it.
+// A daily "HH:MM" or an interval such as "2h"; "" when unknown.
+func clientSchedule(cl config.Client, info state.ClientInfo) string {
+	var reported struct {
+		Schedule string `json:"schedule"`
+	}
+	if len(info.Settings) > 0 && json.Unmarshal(info.Settings, &reported) == nil && reported.Schedule != "" {
+		return reported.Schedule
+	}
+	if cl.Managed != nil {
+		return cl.Managed.Schedule
+	}
+	return ""
 }

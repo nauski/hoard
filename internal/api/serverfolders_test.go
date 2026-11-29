@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -369,5 +370,41 @@ func TestSkipAnswersForAJobThatIsNotWaiting(t *testing.T) {
 	}
 	if w := post(t, srv.handleSkip, "/api/actions/skip", `{}`); w.Code != http.StatusBadRequest {
 		t.Fatalf("skip without a job: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestServerCheckAcceptsAFolderAndRefusesTheRest(t *testing.T) {
+	srv, cfg, _, root := folderServer(t)
+	check := func(p string) (ok bool, path, msg string) {
+		w := getReq(srv.handleServerCheck, "/api/server/check?path="+url.QueryEscape(p))
+		var got struct {
+			OK    bool
+			Path  string
+			Error string
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK {
+			t.Fatalf("%q: %d %s", p, w.Code, w.Body)
+		}
+		return got.OK, got.Path, got.Error
+	}
+	if ok, p, _ := check(root + "/one/"); !ok || p != filepath.Join(root, "one") {
+		t.Fatalf("folder refused or not cleaned: %v %q", ok, p)
+	}
+	for _, tc := range []struct{ p, want string }{
+		{filepath.Join(root, "file.txt"), "is not a folder"},
+		{filepath.Join(root, "escape"), "symbolic link"},
+		{"one", "not absolute"},
+		{"/", "outside the source root"},
+	} {
+		if ok, _, msg := check(tc.p); ok || !strings.Contains(msg, tc.want) {
+			t.Errorf("%q: ok=%v error=%q, want it refused with %q", tc.p, ok, msg, tc.want)
+		}
+	}
+	cfg.Update(func(c *config.Config) { c.SourceRoot = "" })
+	if ok, _, msg := check(filepath.Join(root, "one")); ok || !strings.Contains(msg, "no source root") {
+		t.Errorf("without a root: ok=%v error=%q", ok, msg)
+	}
+	if w := getReq(srv.handleServerCheck, "/api/server/check"); w.Code != http.StatusBadRequest {
+		t.Errorf("no path: %d", w.Code)
 	}
 }

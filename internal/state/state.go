@@ -103,6 +103,9 @@ type Anomaly struct {
 	BytesAfter  uint64    `json:"bytes_after"`
 	// Held is true once PrevID carries the hold tag (retention cannot drop it).
 	Held bool `json:"held"`
+	// HoldError is why the last attempt to keep PrevID failed (for example a
+	// stale lock in its repository). Empty once it is held.
+	HoldError string `json:"hold_error,omitempty"`
 	// Storage is set only for a server folder set: the id of the offsite
 	// storage whose repository holds PrevID and NewID. A set stored on several
 	// storages is checked on each; the hold, the review and the release act

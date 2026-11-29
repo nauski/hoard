@@ -29,6 +29,7 @@ type offsiteView struct {
 	SecretSet          bool   `json:"secret_set"`
 	LimitUploadKiBps   int    `json:"limit_upload_kibps"`
 	LimitDownloadKiBps int    `json:"limit_download_kibps"`
+	CapacityGB         int    `json:"capacity_gb"`
 }
 
 // smtpView is the editable email-alert config. The password is write-only:
@@ -95,7 +96,7 @@ func offsiteViews(c *config.Config) []offsiteView {
 		out = append(out, offsiteView{
 			ID: o.ID, Label: o.Label, Default: o.Default, Repository: o.Repository,
 			S3AccessKeyID: o.S3AccessKeyID, PasswordSet: o.Password != "", SecretSet: o.S3SecretAccessKey != "",
-			LimitUploadKiBps: o.LimitUploadKiBps, LimitDownloadKiBps: o.LimitDownloadKiBps,
+			LimitUploadKiBps: o.LimitUploadKiBps, LimitDownloadKiBps: o.LimitDownloadKiBps, CapacityGB: o.CapacityGB,
 		})
 	}
 	return out
@@ -112,6 +113,7 @@ type offsitePost struct {
 	S3SecretAccessKey  string `json:"s3_secret_access_key"`
 	LimitUploadKiBps   int    `json:"limit_upload_kibps"`
 	LimitDownloadKiBps int    `json:"limit_download_kibps"`
+	CapacityGB         int    `json:"capacity_gb"`
 }
 
 // applyOffsite replaces c.Offsite with the posted list: new entries get an id
@@ -135,6 +137,8 @@ func applyOffsite(c *config.Config, posted []offsitePost) error {
 			return fmt.Errorf("offsite label %q is used twice", label)
 		case strings.TrimSpace(p.Repository) == "":
 			return fmt.Errorf("offsite storage %q needs a repository", label)
+		case p.CapacityGB < 0:
+			return fmt.Errorf("the size of offsite storage %q cannot be negative", label)
 		}
 		labels = append(labels, strings.ToLower(label))
 		prev, known := old[p.ID]
@@ -146,7 +150,7 @@ func applyOffsite(c *config.Config, posted []offsitePost) error {
 			taken := append(slices.Clone(ids), c.OffsiteIDs()...)
 			id = config.NewOffsiteID(label, append(taken, c.RetiredOffsite...))
 		}
-		o := config.Offsite{ID: id, Label: label, Default: p.Default, Repo: config.Repo{
+		o := config.Offsite{ID: id, Label: label, Default: p.Default, CapacityGB: p.CapacityGB, Repo: config.Repo{
 			Repository: p.Repository, S3AccessKeyID: p.S3AccessKeyID,
 			Password: p.Password, S3SecretAccessKey: p.S3SecretAccessKey,
 			LimitUploadKiBps: p.LimitUploadKiBps, LimitDownloadKiBps: p.LimitDownloadKiBps,

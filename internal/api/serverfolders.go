@@ -170,3 +170,20 @@ func (s *Server) handleSkip(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
+
+// handleServerCheck tells the folder picker whether ?path= can be a folder of
+// a folder set, with the same errors as saving: an existing directory inside
+// the source root that is not itself a symbolic link.
+func (s *Server) handleServerCheck(w http.ResponseWriter, r *http.Request) {
+	p := strings.TrimSpace(r.URL.Query().Get("path"))
+	if p == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing path"})
+		return
+	}
+	clean := filepath.Clean(p)
+	if err := config.CheckFolder(s.cfg.Load().SourceRoot, clean); err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": clean})
+}

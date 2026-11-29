@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nauski/hoard/internal/config"
 	"github.com/nauski/hoard/internal/restic"
@@ -454,5 +455,39 @@ func TestInitOffsiteReportsExistingRepo(t *testing.T) {
 	w = post(t, srv.handleTestOffsite, "/api/config/test-offsite?id=box", "")
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || !got.OK {
 		t.Fatalf("test = %s (err %v), want ok", w.Body, err)
+	}
+}
+
+func TestConfigStorageSize(t *testing.T) {
+	srv, cfg, _ := offsiteServer(t, &config.Config{})
+	w := post(t, srv.handleSetConfig, "/api/config", `{"offsite":[{"label":"Box","repository":"/r","password":"p","capacity_gb":5000}]}`)
+	if w.Code != http.StatusOK || cfg.Load().Offsite[0].CapacityGB != 5000 || !strings.Contains(w.Body.String(), `"capacity_gb":5000`) {
+		t.Fatalf("save with a size: %d %s", w.Code, w.Body)
+	}
+	w = post(t, srv.handleSetConfig, "/api/config", `{"offsite":[{"label":"Box","repository":"/r","password":"p","capacity_gb":-1}]}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("negative size accepted: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestStatusShowsWhyAHoldFailedAndMachineSchedules(t *testing.T) {
+	c := twoOffsiteConfig()
+	c.Clients = map[string]config.Client{"own": {Managed: &config.ManagedSettings{Schedule: "21:00"}}}
+	srv, _, st := offsiteServer(t, c)
+	st.SetClients(map[string]state.Client{"desk": {Hostname: "desk",
+		Anomaly: &state.Anomaly{PrevID: "p", HoldError: "repository is already locked"}}})
+	st.SetClientInfo("desk", state.ClientInfo{SeenAt: time.Now(), Settings: json.RawMessage(`{"schedule":"2h"}`)})
+	w := getReq(srv.handleStatus, "/api/status")
+	if !strings.Contains(w.Body.String(), `"hold_error":"repository is already locked"`) {
+		t.Fatalf("status lacks the hold error: %s", w.Body)
+	}
+	var got struct {
+		Clients map[string]struct{ Schedule string }
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Clients["own"].Schedule != "21:00" || got.Clients["desk"].Schedule != "2h" {
+		t.Fatalf("schedules = %+v", got.Clients)
 	}
 }

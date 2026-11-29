@@ -688,21 +688,24 @@ func (s *Scheduler) snapshotCounts(ctx context.Context, before, after restic.Sna
 
 // hold tags the anomaly's previous snapshot so retention keeps it. Tagging
 // needs an exclusive lock and rewrites the snapshot under a new ID; on failure
-// (e.g. a backup is running) Held stays false and the next refresh retries.
+// (e.g. a backup is running, or a stale lock) Held stays false, HoldError says
+// why, and the next refresh retries.
 func (s *Scheduler) hold(ctx context.Context, a *state.Anomaly, repo *restic.Client) {
 	// repo nil: a client's snapshot, found in the hot repositories.
 	if repo == nil {
 		var err error
 		if repo, err = s.hot.ForSnapshot(ctx, a.PrevID); err != nil {
+			a.HoldError = err.Error()
 			s.log.Warn("could not hold snapshot yet, will retry", "snapshot", a.PrevID, "err", err)
 			return
 		}
 	}
 	if err := repo.Tag(ctx, a.PrevID, []string{restic.TagHold}, nil); err != nil {
+		a.HoldError = err.Error()
 		s.log.Warn("could not hold snapshot yet, will retry", "snapshot", a.PrevID, "err", err)
 		return
 	}
-	a.Held = true
+	a.Held, a.HoldError = true, ""
 	snaps, err := repo.Snapshots(ctx)
 	if err != nil {
 		return

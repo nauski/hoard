@@ -210,3 +210,10 @@ func TestMigrateKeepsColdFieldsWhenRepoFromEnv(t *testing.T) {
 		t.Fatalf("migrated = %+v", c.Offsite)
 	}
 }
+
+func TestNewOffsiteIDReservesNew(t *testing.T) {
+	// "new" is the dashboard's add-storage page (#/storage/new).
+	if got := NewOffsiteID("New", nil); got != "new-2" {
+		t.Fatalf("id = %q, want new-2", got)
+	}
+}
