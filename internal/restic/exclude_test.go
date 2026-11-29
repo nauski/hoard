@@ -15,7 +15,7 @@ import (
 // oddNames are file names that mean something to restic's exclude patterns.
 // Removing one of them must remove only that file, never a sibling it would
 // match as a pattern.
-var oddNames = []string{"a*b", "axb", "a?b", "r[1].txt", "r1.txt", `back\slash`, "backxslash", "plain", "**", "$HOME", "!bang"}
+var oddNames = []string{"*", "a*b", "axb", "a?b", "r[1].txt", "r1.txt", `back\slash`, "backxslash", "plain", "**", "$HOME", "!bang"}
 
 // globRepo backs up one file per odd name plus a folder "d[1]" (with a file)
 // next to "d1", and returns the client and the fixture root.
@@ -127,5 +127,38 @@ func TestRewriteExcludeRefusesBadPaths(t *testing.T) {
 		if _, err := c.RewriteExcludePathSnap(context.Background(), "abc", p); !errors.Is(err, ErrUnsafePath) {
 			t.Errorf("RewriteExcludePathSnap(%q) = %v, want ErrUnsafePath", p, err)
 		}
+	}
+}
+
+// TestRestoreSubpathIsLiteral restores one odd name as the subpath and checks
+// that exactly that name (and, for a folder, what is in it) came back.
+func TestRestoreSubpathIsLiteral(t *testing.T) {
+	if _, err := exec.LookPath("restic"); err != nil {
+		t.Skip("restic not on PATH")
+	}
+	c, src := globRepo(t)
+	for _, name := range []string{"r[1].txt", "*", "**", "a*b", "d[1]"} {
+		t.Run(name, func(t *testing.T) {
+			target := t.TempDir()
+			if _, _, err := c.Restore(context.Background(), "latest", filepath.Join(src, name), target, "always", false, RestoreHooks{}); err != nil {
+				t.Fatalf("restore: %v", err)
+			}
+			var got []string
+			root := filepath.Join(target, src)
+			filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
+				if err == nil && !info.IsDir() {
+					rel, _ := filepath.Rel(root, p)
+					got = append(got, rel)
+				}
+				return nil
+			})
+			want := []string{name}
+			if name == "d[1]" {
+				want = []string{"d[1]/in.txt"}
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("restoring %q gave %q, want %q", name, got, want)
+			}
+		})
 	}
 }

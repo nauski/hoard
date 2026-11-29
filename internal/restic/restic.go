@@ -413,8 +413,9 @@ type RestoreHooks struct {
 }
 
 // Restore restores snapID (optionally only subpath) into target. subpath, if
-// set, is applied via restic's --include, so it matches either a single file
-// or a directory subtree (the "id:subpath" spec form only supports
+// set, is applied via restic's --include, taken literally (see ExcludeLiteral;
+// it must be absolute and clean), so it matches either a single file or a
+// directory subtree (the "id:subpath" spec form only supports
 // directories and hard-errors on a file path, so we don't use it). overwrite
 // is one of always|if-changed|if-newer|never. If verify is set, restic
 // re-reads restored files and checks their content against the repo. Cancel
@@ -430,7 +431,11 @@ func (c *Client) Restore(ctx context.Context, snapID, subpath, target, overwrite
 	// --verbose suffices) to emit per-file verbose_status events.
 	args := []string{"restore", snapID, "--target", target, "--overwrite", overwrite, "--json", "--verbose=2"}
 	if subpath != "" {
-		args = append(args, "--include", subpath)
+		lit, err := ExcludeLiteral(subpath) // same matcher: taken literally
+		if err != nil {
+			return nil, "", fmt.Errorf("restore %q: %w", subpath, err)
+		}
+		args = append(args, "--include", lit)
 	}
 	if verify {
 		args = append(args, "--verify")
