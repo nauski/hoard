@@ -13,11 +13,31 @@ import (
 // delivered through hooks supplied by the caller (the API pushes them to the
 // live dashboard).
 func (s *Scheduler) Restore(ctx context.Context, snapID, subpath, target, overwrite string, hooks restic.RestoreHooks) (*restic.RestoreResult, error) {
-	if !s.acquire("restore") {
-		return nil, errBusy
-	}
-	defer s.release()
+	var res *restic.RestoreResult
+	err := s.admit(ctx, "restore", true, func(context.Context) (work, error) {
+		return func(ctx context.Context) (err error) {
+			res, err = s.restore(ctx, snapID, subpath, target, overwrite, hooks)
+			return err
+		}, nil
+	})
+	return res, err
+}
 
+// StartRestore admits a restore under the job lock and runs it in the
+// background on ctx (not tied to the caller's request). nil means it holds the
+// lock and has started; ErrBusy: another job runs and nothing was started.
+// around wraps the run (set-up and clean-up, also on a panic).
+func (s *Scheduler) StartRestore(ctx context.Context, snapID, subpath, target, overwrite string, hooks restic.RestoreHooks, around func(run func())) error {
+	return s.admit(ctx, "restore", false, func(context.Context) (work, error) {
+		return func(context.Context) (err error) {
+			around(func() { _, err = s.restore(ctx, snapID, subpath, target, overwrite, hooks) })
+			return err
+		}, nil
+	})
+}
+
+// restore does the work of Restore with the job lock held.
+func (s *Scheduler) restore(ctx context.Context, snapID, subpath, target, overwrite string, hooks restic.RestoreHooks) (*restic.RestoreResult, error) {
 	start := time.Now()
 	var res *restic.RestoreResult
 	var out string

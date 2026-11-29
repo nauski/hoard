@@ -36,10 +36,6 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg})
 		return
 	}
-	if s.sched.Running() != "" {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "a job is already running: " + s.sched.Running()})
-		return
-	}
 	if req.Overwrite == "" {
 		req.Overwrite = "always"
 	}
@@ -57,44 +53,53 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	s.restoreCancel = cancel
 	s.restoreMu.Unlock()
 
-	go func() {
-		defer cancel()
-		started := time.Now()
-		var activity []string
-		push := func(running bool, p *restic.RestoreProgress) {
-			live := map[string]any{"running": running, "kind": "restore", "started_at": started}
-			if p != nil {
-				live["progress"] = map[string]any{
-					"percent_done": p.PercentDone, "files_done": p.FilesRestored, "total_files": p.TotalFiles,
-					"bytes_done": p.BytesRestored, "total_bytes": p.TotalBytes, "seconds_elapsed": p.SecondsElapsed,
-				}
+	started := time.Now()
+	var activity []string
+	push := func(running bool, p *restic.RestoreProgress) {
+		live := map[string]any{"running": running, "kind": "restore", "started_at": started}
+		if p != nil {
+			live["progress"] = map[string]any{
+				"percent_done": p.PercentDone, "files_done": p.FilesRestored, "total_files": p.TotalFiles,
+				"bytes_done": p.BytesRestored, "total_bytes": p.TotalBytes, "seconds_elapsed": p.SecondsElapsed,
 			}
-			if len(activity) > 0 {
-				live["activity"] = activity
+		}
+		if len(activity) > 0 {
+			live["activity"] = activity
+		}
+		raw, _ := json.Marshal(live)
+		s.live.report(serverRestoreHost, raw, time.Now())
+	}
+	hooks := restic.RestoreHooks{
+		OnProgress: func(p restic.RestoreProgress) { push(true, &p) },
+		OnActivity: func(action, item string) {
+			activity = append(activity, action+"  "+item)
+			if len(activity) > 300 {
+				activity = activity[len(activity)-300:]
 			}
-			raw, _ := json.Marshal(live)
-			s.live.report(serverRestoreHost, raw, time.Now())
-		}
-		hooks := restic.RestoreHooks{
-			OnProgress: func(p restic.RestoreProgress) { push(true, &p) },
-			OnActivity: func(action, item string) {
-				activity = append(activity, action+"  "+item)
-				if len(activity) > 300 {
-					activity = activity[len(activity)-300:]
-				}
-			},
-		}
-		push(true, nil)
-		if _, err := s.sched.Restore(ctx, req.ID, req.Path, req.Target, req.Overwrite, hooks); err != nil {
-			s.log.Error("restore failed", "err", err)
-		}
-		s.live.report(serverRestoreHost, mustJSON(map[string]any{"running": false, "kind": "restore"}), time.Now())
+		},
+	}
+	free := func() {
+		cancel()
 		s.restoreMu.Lock()
 		if s.restoreGen == gen {
 			s.restoreCancel = nil
 		}
 		s.restoreMu.Unlock()
-	}()
+	}
+	around := func(run func()) {
+		defer func() {
+			s.live.report(serverRestoreHost, mustJSON(map[string]any{"running": false, "kind": "restore"}), time.Now())
+			free()
+		}()
+		push(true, nil)
+		run()
+	}
+	if err := s.sched.StartRestore(ctx, req.ID, req.Path, req.Target, req.Overwrite, hooks, around); err != nil {
+		// Not admitted: nothing runs, so nothing else will release the slot.
+		free()
+		startFailed(w, err)
+		return
+	}
 
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "started", "target": req.Target})
 }
