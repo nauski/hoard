@@ -359,6 +359,23 @@ function say(el, text, kind) {
   el.className = "msg" + (kind ? " " + kind : "");
 }
 
+// askConfirm(el, { text, yes, no, danger }) -> Promise<boolean>
+// Replaces el's content with the sentence(s) in `text` (a string, or an html`` result),
+// a button labelled `yes` (styled as dangerous when `danger` is true) and a button
+// labelled `no` (default "Cancel"); resolves true/false on the click and restores
+// nothing itself: the caller repaints. Keyboard: focus goes to the `no` button; Escape = no.
+function askConfirm(el, { text, yes, no, danger }) {
+  return new Promise(resolve => {
+    setHTML(el, html`<div class="note"><p>${text}</p><div class="actions"><button type="button" class="btn ${danger ? "danger" : "pri"}" data-ask="yes">${yes}</button><button type="button" class="btn" data-ask="no">${no || "Cancel"}</button></div></div>`);
+    const done = r => { el.removeEventListener("click", onClick); el.removeEventListener("keydown", onKey); resolve(r); };
+    const onClick = e => { const b = e.target.closest("[data-ask]"); if (b && el.contains(b)) done(b.dataset.ask === "yes"); };
+    const onKey = e => { if (e.key === "Escape") { e.preventDefault(); done(false); } };
+    el.addEventListener("click", onClick);
+    el.addEventListener("keydown", onKey);
+    $("[data-ask=no]", el).focus();
+  });
+}
+
 // ---------- router and views ----------
 class View {
   constructor(el, params, query) {

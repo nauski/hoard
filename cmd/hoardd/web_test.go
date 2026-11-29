@@ -169,6 +169,16 @@ func TestDashboardEscapesAndMakesNoExternalRequests(t *testing.T) {
 			}
 		})
 	}
+	t.Run("no-native-dialogs", func(t *testing.T) {
+		// window.confirm, alert and prompt block automated browsers; askConfirm in core.js replaces them
+		code := map[string]string{}
+		for n, text := range files {
+			code[n] = stripComments(text)
+		}
+		for _, h := range hits(code, regexp.MustCompile(`(?:^|[^.\w$]|\b(?:window|globalThis|self)\.)((?:confirm|alert|prompt)\s*\()`), nil) {
+			t.Errorf("no-native-dialogs: %s", h)
+		}
+	})
 	t.Run("one-inner-html-in-setHTML", func(t *testing.T) {
 		n := strings.Count(files["js/core.js"], "innerHTML")
 		if n != 1 || strings.Count(files["js/core.js"], "\n  el.innerHTML = r.s;\n") != 1 {
