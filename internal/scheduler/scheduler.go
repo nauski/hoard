@@ -46,14 +46,17 @@ type Scheduler struct {
 }
 
 // ServerJobView is a point-in-time snapshot of the currently running server
-// job (mirror/prune/check), for the dashboard's live progress display.
+// job (mirror/prune/check/server-backup), for the dashboard's live progress display.
 type ServerJobView struct {
 	Name       string    `json:"name"`
 	StartedAt  time.Time `json:"started_at"`
 	Percent    float64   `json:"percent"`
 	PacksDone  int       `json:"packs_done"`
 	PacksTotal int       `json:"packs_total"`
-	Tail       []string  `json:"tail"`
+	// Unit names what PacksDone/PacksTotal count; empty means packs (mirror,
+	// check). A server backup counts files.
+	Unit string   `json:"unit,omitempty"`
+	Tail []string `json:"tail"`
 }
 
 // liveJob holds the mutable state behind ServerJob/CancelServerJob. It has
@@ -220,6 +223,16 @@ func (s *Scheduler) Run(ctx context.Context) {
 			if s.cfg.Load().Schedule.Verify == hhmm {
 				lastFired = stamp
 				go s.Verify(ctx)
+			}
+			// Folder sets due this minute run one after another in config
+			// order; each waits for the job lock instead of being skipped.
+			if due := dueServerFolders(s.cfg.Load(), hhmm); len(due) > 0 {
+				lastFired = stamp
+				go func() {
+					for _, name := range due {
+						s.ServerBackup(ctx, name)
+					}
+				}()
 			}
 		}
 	}

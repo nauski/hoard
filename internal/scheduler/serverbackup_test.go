@@ -1,0 +1,343 @@
+package scheduler
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nauski/hoard/internal/config"
+	"github.com/nauski/hoard/internal/restic"
+)
+
+// addSet adds folder set name over a fresh directory holding n files and
+// returns that directory.
+func addSet(t *testing.T, s *Scheduler, name string, n int, storages ...string) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < n; i++ {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprint(i)), []byte(fmt.Sprint(i)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.cfg.Update(func(c *config.Config) {
+		c.ServerFolders = append(slices.Clone(c.ServerFolders),
+			config.ServerFolders{Name: name, Paths: []string{dir}, Storages: storages})
+	})
+	return dir
+}
+
+// hostSnaps returns repo's snapshots of host.
+func hostSnaps(t *testing.T, repo *restic.Client, host string) []restic.Snapshot {
+	t.Helper()
+	all, err := repo.Snapshots(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []restic.Snapshot
+	for _, sn := range all {
+		if sn.Hostname == host {
+			out = append(out, sn)
+		}
+	}
+	return out
+}
+
+func TestServerBackupRunsEachStorageInOrder(t *testing.T) {
+	s, repos := folderSched(t, "a", "b")
+	dir := addSet(t, s, "nas", 3, "b", "a") // b is listed first
+	s.ServerBackup(context.Background(), "nas")
+
+	for _, id := range []string{"a", "b"} {
+		snaps := hostSnaps(t, repos[id], "nas")
+		if len(snaps) != 1 || !slices.Contains(snaps[0].Paths, dir) {
+			t.Fatalf("storage %s: snapshots of nas = %+v", id, snaps)
+		}
+	}
+	view := s.store.Snapshot()
+	ra, rb := view.LastByJob["server-backup:nas@a"], view.LastByJob["server-backup:nas@b"]
+	if !ra.OK || !rb.OK || !strings.HasPrefix(rb.Message, "backed up to B storage · ") || !strings.HasSuffix(rb.Message, " added") {
+		t.Fatalf("results: a = %+v, b = %+v", ra, rb)
+	}
+	var order []string
+	for _, h := range view.History {
+		if h.Job == "server-backup:nas" {
+			order = append(order, h.Target)
+		}
+	}
+	if !slices.Equal(order, []string{"b", "a"}) {
+		t.Fatalf("storage order = %v, want [b a]", order)
+	}
+	if row := view.Clients["nas"]; row.Storage != "b" || row.SnapshotID == "" {
+		t.Fatalf("freshness row = %+v, want it read from the first listed storage b", row)
+	}
+	if s.Running() != "" || s.ServerJob() != nil {
+		t.Fatal("job lock or live view left behind")
+	}
+}
+
+func TestServerBackupContinuesAfterOneStorageFailsAndAlertsAtThreshold(t *testing.T) {
+	s, repos := folderSched(t, "a", "b")
+	note := &recordingNotifier{}
+	s.SetNotifier(note)
+	addSet(t, s, "nas", 2, "a", "b")
+	s.cfg.Update(func(c *config.Config) {
+		off := slices.Clone(c.Offsite)
+		off[0].Repository = filepath.Join(t.TempDir(), "missing") // storage a is broken
+		c.Offsite = off
+		c.Alert = config.Alert{OnFailure: true, FailureThreshold: 2}
+	})
+
+	s.ServerBackup(context.Background(), "nas")
+	last := s.store.Snapshot().LastByJob
+	if last["server-backup:nas@a"].OK || last["server-backup:nas@a"].Message == "" || !last["server-backup:nas@b"].OK {
+		t.Fatalf("a = %+v, b = %+v", last["server-backup:nas@a"], last["server-backup:nas@b"])
+	}
+	if len(hostSnaps(t, repos["b"], "nas")) != 1 {
+		t.Fatal("storage b did not get its backup after a failed")
+	}
+	if note.count() != 0 {
+		t.Fatalf("alerted below the threshold: %v", note.calls)
+	}
+
+	s.ServerBackup(context.Background(), "nas")
+	if note.count() != 1 || !strings.Contains(note.calls[0], "nas") || !strings.Contains(note.calls[0], "A storage") {
+		t.Fatalf("alerts = %v, want one naming nas and A storage", note.calls)
+	}
+	s.ServerBackup(context.Background(), "nas")
+	if note.count() != 1 {
+		t.Fatalf("alerted again above the threshold: %v", note.calls)
+	}
+	if o := s.store.OutcomeFor("server-backup:nas@a"); o.ConsecutiveFailures != 3 {
+		t.Fatalf("outcome for a = %+v, want 3 consecutive failures", o)
+	}
+	if o := s.store.OutcomeFor("server-backup:nas@b"); !o.OK || o.ConsecutiveFailures != 0 {
+		t.Fatalf("outcome for b = %+v", o)
+	}
+}
+
+// restic exit code 3 (a file could not be read): the snapshot exists, the
+// result is OK and carries the count.
+func TestServerBackupUnreadableFileIsAWarning(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read chmod 000 files")
+	}
+	s, repos := folderSched(t, "a")
+	dir := addSet(t, s, "nas", 2, "a")
+	if err := os.WriteFile(filepath.Join(dir, "locked"), []byte("secret"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	s.ServerBackup(context.Background(), "nas")
+	r := s.store.Snapshot().LastByJob["server-backup:nas@a"]
+	if !r.OK || !strings.Contains(r.Message, "warning: 1 files could not be read") {
+		t.Fatalf("result = %+v, want OK with a warning count", r)
+	}
+	if len(hostSnaps(t, repos["a"], "nas")) != 1 {
+		t.Fatal("no snapshot")
+	}
+}
+
+// The arguments restic gets: host = set name, parent picked by host, the
+// set's excludes plus hoard's own data, the storage's upload limit.
+func TestServerBackupArguments(t *testing.T) {
+	s, lines := fakeRestic(t, "a")
+	s.cfg.Update(func(c *config.Config) {
+		c.SourceRoot = "/"
+		off := slices.Clone(c.Offsite)
+		off[0].LimitUploadKiBps = 500
+		c.Offsite = off
+		c.ServerFolders = []config.ServerFolders{{Name: "set", Paths: []string{"/"}, Excludes: []string{"*.tmp"}, Storages: []string{"a"}}}
+	})
+	s.ServerBackup(context.Background(), "set")
+	var call string
+	for _, l := range lines() {
+		if strings.HasPrefix(l, "/a ") && strings.Contains(l, " backup ") {
+			call = l
+		}
+	}
+	for _, want := range []string{" --limit-upload 500 ", " --host set ", " --group-by host ", " --exclude *.tmp ", " --exclude /hot ", " --exclude /repos "} {
+		if !strings.Contains(call, want) {
+			t.Errorf("backup call %q lacks %q", call, want)
+		}
+	}
+	if !strings.HasSuffix(call, " /") {
+		t.Errorf("backup call %q does not end with the path", call)
+	}
+	// The stand-in prints no summary: that is a failure, not a silent success.
+	if r := s.store.Snapshot().LastByJob["server-backup:set@a"]; r.OK {
+		t.Fatalf("a backup without a summary was recorded as OK: %+v", r)
+	}
+}
+
+func TestServerBackupHoldsPreviousSnapshotOnMassDeletion(t *testing.T) {
+	s, repos := folderSched(t, "a")
+	note := &recordingNotifier{}
+	s.SetNotifier(note)
+	s.cfg.Update(func(c *config.Config) { c.Anomaly = config.Anomaly{Percent: 50} })
+	dir := addSet(t, s, "nas", 10, "a")
+	ctx := context.Background()
+
+	s.ServerBackup(ctx, "nas")
+	if a := s.store.Snapshot().Clients["nas"].Anomaly; a != nil {
+		t.Fatalf("anomaly on the first backup: %+v", a)
+	}
+	for i := 0; i < 10; i++ {
+		if err := os.Remove(filepath.Join(dir, fmt.Sprint(i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.ServerBackup(ctx, "nas")
+
+	a := s.store.Snapshot().Clients["nas"].Anomaly
+	if a == nil || !a.Held || a.FilesBefore != 10 || a.FilesAfter != 0 {
+		t.Fatalf("anomaly = %+v, want held, 10 -> 0 files", a)
+	}
+	held := slices.ContainsFunc(hostSnaps(t, repos["a"], "nas"), func(sn restic.Snapshot) bool {
+		return sn.ShortID == a.PrevID && slices.Contains(sn.Tags, restic.TagHold)
+	})
+	if !held {
+		t.Fatal("the snapshot before the deletion does not carry the hold tag in the offsite repository")
+	}
+	if note.count() != 1 || !strings.Contains(note.calls[0], "files vanished") {
+		t.Fatalf("alerts = %v", note.calls)
+	}
+	// The row survives the per-minute refresh with its anomaly.
+	s.RefreshClients(ctx)
+	if got := s.store.Snapshot().Clients["nas"].Anomaly; got == nil || got.PrevID != a.PrevID {
+		t.Fatalf("anomaly lost on refresh: %+v", got)
+	}
+}
+
+func TestServerBackupWaitsForARunningJob(t *testing.T) {
+	old := acquirePoll
+	acquirePoll = 10 * time.Millisecond
+	defer func() { acquirePoll = old }()
+
+	s, repos := folderSched(t, "a")
+	addSet(t, s, "nas", 1, "a")
+	if !s.acquire("mirror") { // another job holds the lock
+		t.Fatal("could not take the lock")
+	}
+	done := make(chan struct{})
+	go func() { s.ServerBackup(context.Background(), "nas"); close(done) }()
+
+	time.Sleep(150 * time.Millisecond)
+	if _, ran := s.store.Snapshot().LastByJob["server-backup:nas@a"]; ran || s.Running() != "mirror" {
+		t.Fatal("the backup ran while another job held the lock")
+	}
+	s.release()
+	pollUntil(t, 30*time.Second, 20*time.Millisecond, func() bool {
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	})
+	if !s.store.Snapshot().LastByJob["server-backup:nas@a"].OK || len(hostSnaps(t, repos["a"], "nas")) != 1 {
+		t.Fatal("the waiting backup did not run after the lock was released")
+	}
+}
+
+func TestAcquireWaitGivesUpWhenContextEnds(t *testing.T) {
+	old := acquirePoll
+	acquirePoll = 10 * time.Millisecond
+	defer func() { acquirePoll = old }()
+	s, _ := fakeRestic(t, "a")
+	s.acquire("mirror")
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if s.acquireWait(ctx, "server-backup:x") {
+		t.Fatal("got the lock although another job holds it")
+	}
+	if s.Running() != "mirror" {
+		t.Fatalf("running = %q", s.Running())
+	}
+}
+
+// Two sets due at the same minute both run, one after the other in config
+// order; a set without storages is off.
+func TestDueServerFoldersBothRun(t *testing.T) {
+	s, repos := folderSched(t, "a")
+	addSet(t, s, "x", 1, "a")
+	addSet(t, s, "later", 1, "a")
+	addSet(t, s, "y", 1, "a")
+	addSet(t, s, "off", 1)
+	s.cfg.Update(func(c *config.Config) {
+		sets := slices.Clone(c.ServerFolders)
+		for i, hhmm := range []string{"04:30", "05:00", "04:30", "04:30"} {
+			sets[i].Schedule = hhmm
+		}
+		c.ServerFolders = sets
+	})
+	due := dueServerFolders(s.cfg.Load(), "04:30")
+	if !slices.Equal(due, []string{"x", "y"}) {
+		t.Fatalf("due = %v, want [x y]", due)
+	}
+	for _, name := range due { // what the loop's goroutine does
+		s.ServerBackup(context.Background(), name)
+	}
+	var order []string
+	for _, h := range s.store.Snapshot().History {
+		order = append(order, h.Job)
+	}
+	if !slices.Equal(order, []string{"server-backup:x", "server-backup:y"}) {
+		t.Fatalf("jobs run = %v", order)
+	}
+	if len(hostSnaps(t, repos["a"], "x")) != 1 || len(hostSnaps(t, repos["a"], "y")) != 1 {
+		t.Fatal("a due set has no snapshot")
+	}
+}
+
+// A folder that is gone (dataset not mounted) fails the run; restic alone
+// would write a snapshot without it.
+func TestServerBackupFailsWhenAFolderIsMissing(t *testing.T) {
+	s, repos := folderSched(t, "a")
+	dir := addSet(t, s, "nas", 2, "a")
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	s.ServerBackup(context.Background(), "nas")
+	r := s.store.Snapshot().LastByJob["server-backup:nas@a"]
+	if r.OK || !strings.Contains(r.Message, "does not exist") {
+		t.Fatalf("result = %+v, want a failure naming the missing folder", r)
+	}
+	if len(hostSnaps(t, repos["a"], "nas")) != 0 {
+		t.Fatal("a snapshot was written although a folder was missing")
+	}
+}
+
+func TestServerBackupCancelStopsTheRun(t *testing.T) {
+	s, repos := folderSched(t, "a", "b")
+	addSet(t, s, "nas", 1, "a", "b")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // cancelled before the first storage: nothing may be written
+	s.ServerBackup(ctx, "nas")
+	last := s.store.Snapshot().LastByJob
+	if r := last["server-backup:nas@a"]; r.OK || r.Message != "cancelled" {
+		t.Fatalf("a = %+v, want cancelled", r)
+	}
+	if _, ran := last["server-backup:nas@b"]; ran {
+		t.Fatal("the next storage ran after a cancel")
+	}
+	if len(hostSnaps(t, repos["a"], "nas"))+len(hostSnaps(t, repos["b"], "nas")) != 0 {
+		t.Fatal("a snapshot was written after a cancel")
+	}
+}
+
+func TestServerBackupOfUnknownOrOffSetDoesNothing(t *testing.T) {
+	s, _ := folderSched(t, "a")
+	addSet(t, s, "off", 1)
+	s.ServerBackup(context.Background(), "off")
+	s.ServerBackup(context.Background(), "nope")
+	if n := len(s.store.Snapshot().History); n != 0 || s.Running() != "" {
+		t.Fatalf("history has %d entries, running = %q", n, s.Running())
+	}
+}
