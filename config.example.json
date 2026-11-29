@@ -35,6 +35,23 @@
     "scratch-box": []
   },
 
+  "_server_folders_note": "Folders of the server itself, backed up straight to offsite storage. Every path must lie under the directory named by the HOARD_SOURCE_ROOT environment variable (in the container: /sources, with host folders mounted read-only below it). Easier to edit in the dashboard: Settings, This server's folders.",
+  "server_folders": [
+    {
+      "name": "truenas",
+      "paths": ["/sources/Slow/Temp", "/sources/Slow/premium-archive"],
+      "excludes": ["/sources/Slow/backup/restic-cache"],
+      "schedule": "06:00",
+      "storages": ["hetzner-box"]
+    },
+    {
+      "name": "truenas-k8s",
+      "paths": ["/sources/Slow/S3/velero-backups"],
+      "schedule": "04:30",
+      "storages": ["hetzner-box"]
+    }
+  ],
+
   "schedule": {
     "mirror": "02:30",
     "check": "04:00",

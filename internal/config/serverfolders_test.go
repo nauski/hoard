@@ -200,3 +200,36 @@ func TestServerFoldersJSONKeys(t *testing.T) {
 		t.Fatalf("parsed = %+v", c.ServerFolders)
 	}
 }
+
+// The shipped example must parse and show the server_folders shape.
+func TestExampleConfigHasServerFolders(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "config.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c Config
+	if err := json.Unmarshal(raw, &c); err != nil {
+		t.Fatalf("config.example.json does not parse: %v", err)
+	}
+	if len(c.ServerFolders) != 2 || c.ServerFolders[0].Name != "truenas" || c.ServerFolders[1].Schedule != "04:30" {
+		t.Fatalf("server_folders in the example = %+v", c.ServerFolders)
+	}
+	ids := c.OffsiteIDs()
+	for _, f := range c.ServerFolders {
+		if len(f.Paths) == 0 || !strings.HasPrefix(f.Paths[0], "/sources/") {
+			t.Errorf("%s: paths = %v, want paths under /sources", f.Name, f.Paths)
+		}
+		for _, id := range f.Storages {
+			found := false
+			for _, known := range ids {
+				found = found || known == id
+			}
+			if !found {
+				t.Errorf("%s names storage %q, which the example does not define", f.Name, id)
+			}
+		}
+	}
+	if !strings.Contains(string(raw), "HOARD_SOURCE_ROOT") {
+		t.Error("the example does not mention HOARD_SOURCE_ROOT")
+	}
+}

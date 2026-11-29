@@ -112,6 +112,9 @@ can never quietly rot for months.
   machine (repo URL + password), no hand-managed secrets.
 - **Desktop notifications** — the agent pops a native toast when a backup completes
   or fails, so you don't have to open the GUI.
+- **The server's own folders** — pick folders of the machine hoard runs on in the
+  dashboard and back each set up on its own schedule straight to offsite storage,
+  without a local copy. Each set shows, alerts and can be browsed like a client.
 - **Scheduled mirror / retention / integrity check** — nightly offsite copy,
   `restic forget --prune`, and periodic `restic check` with data re-reads.
 
@@ -223,6 +226,94 @@ spinner wondering whether a 30 GB offsite copy is halfway done or stuck.
    ```
 
 5. **Open the dashboard** at `http://server:8080`.
+
+## Backing up the server's own folders
+
+A NAS usually holds data that has no client of its own: database dumps, VM
+backups, a Kubernetes backup bucket, old archives. hoard can send such folders
+offsite directly. A local ("hot") copy would only duplicate data that already
+sits on the same disks, so there is none: restic reads the folders and uploads
+straight to the offsite storages you tick.
+
+**1. Give hoard access to the folders.** Set `HOARD_SOURCE_ROOT` and mount the
+folders below it, read-only:
+
+```yaml
+    volumes:
+      - /mnt/pool/backups/hoard:/data
+      - /mnt/Slow/Temp:/sources/Slow/Temp:ro
+      - /mnt/Slow/S3/velero-backups:/sources/Slow/S3/velero-backups:ro
+    environment:
+      HOARD_SOURCE_ROOT: /sources
+```
+
+On TrueNAS add one read-only host-path mount per dataset under `/sources` in
+the app's storage settings and add the environment variable; the existing
+`/data` mount stays as it is. On a bare-metal install the root may be `/`.
+
+`HOARD_SOURCE_ROOT` can only be set in the environment, never in the
+dashboard, because it is a security boundary: **whoever can log in to the
+dashboard can read every file below it** (browse a backup, download a file).
+Set a dashboard password. Paths are checked after resolving symlinks, so a link
+that leads out of the root is refused. Without the variable the Settings
+section says "No source root is configured" and no folder set can be saved.
+
+**2. Define folder sets** under Settings → *This server's folders*: a name,
+the folders (ticked in a browser of the source root), exclude patterns, a time
+of day (empty = only "Back up now") and the offsite storages. Sets with
+different schedules are simply different sets. In the config file this is
+`server_folders` (see `config.example.json`).
+
+**How a set behaves**
+
+- It is a host of its own: its name is the snapshot host (`restic backup
+  --host <name>`), so `retention.hosts`, `schedule.stale_after_hosts` and
+  `anomaly.hosts` take that name, and it has a row on the Overview marked
+  *server*. The name cannot be changed later (remove the set and add a new one)
+  and must differ from every client.
+- Each storage gets its own backup run (job `server-backup:<name>`, one result
+  per storage). A storage that fails is reported and the others still run.
+  Failure alerts follow `alert.on_failure` / `alert.failure_threshold` per set
+  and storage.
+- A run waits for a running mirror, check or other job instead of being skipped.
+  The reverse is not true: a mirror, integrity check or restore fire-drill
+  whose time falls into a running server backup is skipped that day, so keep
+  their times clear of long server backups, and do not give a set the same
+  minute as the mirror.
+- Files that cannot be read are a warning with their count, not a failure. A
+  selected folder that is missing altogether (a dataset that is not mounted)
+  fails the run before anything is written.
+- No filesystem snapshot is taken: files are read as they are while they may
+  be changing. Do not point a set at live database files; back up dumps.
+- hoard leaves out its own data (the hot repositories and the directory of its
+  state file) when they lie under a selected folder. It compares paths, so in
+  a container it cannot see that a folder under `/sources` is the same
+  directory as `/data`: if you mount the dataset that holds hoard's data under
+  `/sources`, add that folder as an exclude yourself.
+- Retention runs with the nightly mirror, also on a storage that receives
+  nothing but folder sets. A set's snapshots are grouped by host only, so
+  changing its folder list does not start a second series that never expires.
+  Removing a set from hoard deletes nothing at the storage.
+- Versions can be browsed, single files downloaded, and paths or whole
+  versions deleted on the Browse tab. Browse, download, compare, "release
+  hold/pin" and delete only accept a version that belongs to that set; a
+  version id of another host is refused, and a shortened version id must match
+  exactly one version of the set. Deleting one version acts on the storage
+  the versions are shown from (the first ticked storage that has any); "all
+  versions" of a path is removed on every storage. Restoring a whole set is
+  done with restic and the recovery kit, which lists each storage's folder sets.
+
+**Adopting a repository that already holds your data.** A storage whose restic
+repository already exists (for example one filled by a script) can be added as
+it is: *Test* passes and *Initialize* reports "already initialised" without
+touching it. Clients can be mirrored into it too; it keeps its own chunker
+parameters, which only means mirrored data deduplicates less against the hot
+repository. Name a folder set after the host of the existing snapshots and its
+first run uses the newest of them as parent: restic then reads every file once
+(the paths differ, so expect many hours for terabytes; the Actions block shows
+percent, files and an ETA) and uploads almost nothing. If the new set covers
+far fewer files than that old snapshot, the mass-deletion check flags the
+first run and holds the old snapshot until you release it in the browser.
 
 ## Quick start — client
 
@@ -377,6 +468,12 @@ All fields are in `config.example.json`. Highlights:
   copied before a storage was unticked stay there until retention or a delete
   removes them. An old `cold` / `mirror.exclude_hosts` config is migrated into this
   shape on first start and not written back.
+- `server_folders` — folder sets of the server itself, each backed up straight to
+  offsite storage: `name` (lowercase `a-z0-9-`, the snapshot host, never changed),
+  `paths` (existing folders under `HOARD_SOURCE_ROOT`), `excludes` (restic
+  patterns), `schedule` (`"HH:MM"`, empty = only manual) and `storages` (ids from
+  `offsite`; empty = the set is off). A storage that is removed is dropped from
+  every set. See [Backing up the server's own folders](#backing-up-the-servers-own-folders).
 - `anomaly.files` / `anomaly.percent` — mass-deletion alert (defaults `10000` /
   `50`, `0` = off). When a host's newest backup has that many fewer files than the
   one before it (or that share of them), hoard alerts, flags the client on the
@@ -410,7 +507,7 @@ is set, never the value.
 | `GET /api/status` | Running job + **live server-job view** (progress/tail), per-client freshness, verify badge, last result per job. |
 | `GET /api/stats` | Repo sizes — logical vs stored (dedup/compression savings). |
 | `GET /api/forecast` | Projected repo-size growth from recorded samples. |
-| `GET /api/snapshots` | Live `restic snapshots` from the hot repo. |
+| `GET /api/snapshots?host=` | Live `restic snapshots` from the hot repo; for a folder set of the server (`host`), its versions from its offsite storage. |
 | `GET /api/find?host=&q=` | Search one host's backups by file name; per match, the last version that has it and when it vanished. |
 | `POST /api/untag` | Remove the `pin` or `hold` tag from a snapshot (`{id, tag}`). |
 | `POST /api/anomaly/dismiss` | Clear a client's mass-deletion flag (`{host}`). |
@@ -418,9 +515,10 @@ is set, never the value.
 | `GET /api/ls?id=&path=` | List one directory level inside a snapshot. |
 | `GET /api/diff?id=&parent=` | What changed between a version and the previous. |
 | `GET /api/download?id=&path=` | Stream a file from a snapshot. |
+| `GET /api/server/browse?dir=` | Sub-directories of a folder under `HOARD_SOURCE_ROOT`, for the folder picker (names only, no files). |
 | `GET /api/recovery-kit` | Download the plain-text recovery kit. |
 | `POST /api/restore` | Restore a snapshot / path to a destination. |
-| `POST /api/actions/mirror` · `check` | Trigger a mirror or integrity check now (202, or 409 if busy). |
+| `POST /api/actions/mirror` · `check` · `server-backup?name=` | Trigger a mirror, an integrity check or a server folder set now (202, or 409 if busy). |
 | `POST /api/actions/cancel` | Cancel the running server job (409 if idle). |
 | `POST /api/purge` | Remove a path from one version or all versions of a `host`, across hot + every offsite storage. |
 | `POST /api/delete-version` | Delete one whole snapshot (hot + its offsite twins). |
@@ -430,6 +528,8 @@ is set, never the value.
 | `POST /api/clients/control` · `GET /api/running` | Pause/resume/cancel a client's backup; live cross-client running view. |
 | `GET /healthz` | Liveness. |
 
+`ls`, `diff`, `download`, `untag` and `delete-version` take an optional `host`; when it names a folder set of the server, the request is answered from that set's offsite repository instead of a hot repository.
+
 **Agent (`hoard-agent`)** — `GET/POST /api/config`, `GET /api/status` (with live
 progress), `POST /api/backup`, `POST /api/restore`, `GET /api/browse` (folder
 picker), plus `ls` / `download` (local) and `purge` / `delete-version` (delegated
@@ -438,7 +538,7 @@ to the server). A native desktop toast fires on backup completion/failure, and
 self-configure.
 
 Only one restic operation runs at a time on the server; triggers return `409`
-while busy, and a running mirror/check/prune can be stopped with
+while busy, and a running mirror/check/prune/server backup can be stopped with
 `POST /api/actions/cancel`.
 
 ## Build & develop
