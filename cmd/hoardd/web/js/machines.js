@@ -387,6 +387,10 @@
       try {
         const follow = $("input[name=whereMode][value=follow]").checked;
         const ids = $$("#mWhere input[data-change=where-box]:not(:disabled)").filter(x => x.checked).map(x => x.dataset.id);
+        const stores = S.status.offsite || [], wish = (cc && cc.info && cc.info.offsite_wish) || [];
+        // what will be ticked after saving: the ticked boxes, the machine's own choices, or the defaults
+        const will = follow ? stores.filter(o => o.default).length : ids.length + wish.filter(id => !ids.includes(id)).length;
+        if (!will && !await askConfirm($("#whereAsk"), { text: "No storage is chosen: " + host + "'s backups will exist only on this server. Save anyway?", yes: "Save anyway", no: "Cancel", danger: true })) { paintCards(); return; }
         await postJSON("/api/clients/offsite", { host, storages: follow ? null : ids });
         await refreshStatus();
         await reload("Saved. The next copy offsite follows this choice.");
@@ -433,7 +437,7 @@
     });
     v.act("unlock", async () => {
       say($("#anMsg"), "Clearing the stale lock…");
-      try { await postJSON("/api/clients/unlock", { host }, { timeout: 0 }); say($("#anMsg"), "The lock is cleared. hoard tries to keep the earlier backup again within a minute.", "ok"); }
+      try { await postJSON("/api/clients/unlock", { host }, { timeout: 0 }); await refreshStatus(); paintLive(); say($("#anMsg"), "Abandoned locks were removed. A lock that a job still running uses stays.", "ok"); }
       catch (e) { say($("#anMsg"), "Could not clear it: " + e.message, "err"); }
     });
     v.act("dismiss", async () => {

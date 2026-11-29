@@ -345,7 +345,7 @@
     });
     v.act("unlock", async () => {
       say($("#anMsg"), "Clearing stale locks on its storages…");
-      try { await postJSON("/api/clients/unlock", { host: name }, { timeout: 0 }); await refreshStatus(); say($("#anMsg"), "Cleared. hoard tried to keep the earlier backup again.", "ok"); }
+      try { await postJSON("/api/clients/unlock", { host: name }, { timeout: 0 }); await refreshStatus(); say($("#anMsg"), "Abandoned locks were removed. A lock that a job still running uses stays.", "ok"); }
       catch (e) { say($("#anMsg"), "Could not clear it: " + e.message, "err"); }
     });
     v.act("dismiss", async () => {
