@@ -68,52 +68,84 @@
       <div class="section" id="mAttention"></div>
       <div class="cards"><section class="card" id="mWhen" aria-label="When"></section><section class="card" id="mWhere" aria-label="Where it goes"></section></div>
       <section class="card" id="mWhat" aria-label="What is backed up"></section>
-      <section class="card" id="mRecent" aria-label="Recent backups"></section>
+      <section class="card" id="mRecent" aria-label="Recent backups"><div class="cap">Recent backups</div><div id="mSnaps"></div><div id="mKeep"></div></section>
       <p class="msg" id="mMsg"></p></div></div>`);
 
-    // Page data. cc: /api/clients/config; cfg: /api/config; snaps: this host's backups.
-    let cc = null, cfg = null, snaps = null, loadError = "";
+    // Page data. cc: /api/clients/config; cfg: /api/config (both quick, loaded together);
+    // snaps: this host's backups, listed by the server with restic (slow, loaded on its own).
+    let cc = null, cfg = null, loadError = "", settingsLoading = true;
+    let snaps = null, snapsState = "loading", snapsError = "";
+    let backupNote = null, pending = null;
+    const ac = new AbortController(); // the long listing stops when the page is left
+    v.cleanups.push(() => ac.abort());
     const row = () => S.status.clients[host] || { hostname: host };
     const settings = () => (cc && (cc.desired || (cc.info && cc.info.settings))) || null;
+    const ready = () => !!(cc && cfg);
+    const seen = () => !!(cc && cc.info && !isZero(cc.info.seen_at));
+    const curSched = () => (settings() || {}).schedule || row().schedule || ""; // shown, prefilled and compared: one value
 
-    async function load() {
-      loadError = "";
-      try { cc = await getJSON(qs("/api/clients/config", { host }), { timeout: 0 }); } catch (e) { loadError = e.message; }
-      try { cfg = await getConfig(); } catch (e) { loadError = e.message; }
-      try { snaps = ((await getJSON(qs("/api/snapshots", { host }))) || []).filter(s => s.hostname === host).sort((a, b) => ms(b.time) - ms(a.time)); }
-      catch (e) { snaps = null; }
+    const settle = p => p.then(r => ({ r }), e => ({ e }));
+    async function loadSettings() {
+      const [a, b] = await Promise.all([settle(getJSON(qs("/api/clients/config", { host }), { signal: ac.signal })), settle(getConfig())]);
+      cc = a.e ? null : a.r;
+      cfg = b.e ? null : b.r;
+      loadError = (a.e || b.e) ? ((a.e || b.e).message || "no reason given") : "";
+      settingsLoading = false;
     }
+    async function loadSnaps() {
+      snapsState = "loading";
+      paintSnaps();
+      try {
+        snaps = ((await getJSON(qs("/api/snapshots", { host }), { timeout: 0, signal: ac.signal })) || []).filter(s => s.hostname === host).sort((a, b) => ms(b.time) - ms(a.time));
+        snapsState = "ok";
+      } catch (e) { snaps = null; snapsState = "error"; snapsError = e.message || "no reason given"; }
+      paintSnaps();
+    }
+    const failView = title => html`${title ? html`<div class="cap">${title}</div>` : ""}<p class="msg err">The settings did not load: ${loadError}. Try again.</p><button class="btn" data-act="reload-settings">Try again</button>`;
+    const loadingView = title => html`${title ? html`<div class="cap">${title}</div>` : ""}<p class="empty">Loading…</p>`;
     function paintLive() {
       if (v.closed) return;
       const c = row();
       setHTMLIfChanged($("#mSide"), side(S.status, host));
-      setHTMLIfChanged($("#mHead"), html`<div><h1 class="title">${host}</h1><p class="lead">${sentence(c)}</p></div>
+      setHTMLIfChanged($("#mHead"), html`<div><h1 class="title">${host}</h1><p class="lead">${sentence(c)}</p>${backupNoteView()}</div>
         <div class="actions"><button class="btn pri" data-act="backup">Back up now</button><a class="btn" href="${link("restore", host)}">Restore files</a></div>`);
       setHTMLIfChanged($("#mAttention"), html`${attention(c)}`);
     }
     function paintCards() {
       if (v.closed) return;
-      if (!cfg || !cc) {
-        setHTML($("#mWhen"), html`<div class="cap">When</div><p class="msg err">The settings could not be read (${loadError}). Reload the page; nothing can be changed until they load.</p>`);
-        return;
-      }
+      const ids = [["#mWhen", "When"], ["#mWhere", "Where it goes"], ["#mWhat", "What is backed up"], ["#mKeep", ""]];
+      if (settingsLoading) { ids.forEach(([id, t]) => setHTML($(id), loadingView(t))); return; }
+      if (!ready()) { ids.forEach(([id, t]) => setHTML($(id), failView(t))); return; }
+      say($("#offMsg"), "");
       setHTML($("#mWhen"), whenView());
       setHTML($("#mWhere"), whereView());
       setHTML($("#mWhat"), whatView());
-      setHTML($("#mRecent"), recentView());
+      setHTML($("#mKeep"), keepView());
     }
-    async function reload(msgText) {
-      await load();
+    function paintSnaps() { if (!v.closed) setHTMLIfChanged($("#mSnaps"), snapsView()); }
+    async function reload(msgText) { // settings only: a save never lists the backups again
+      await loadSettings();
       paintLive();
       paintCards();
       if (msgText) say($("#mMsg"), msgText, "ok");
     }
 
+    // ----- Back up now -----
+    // A request only reaches an agent that runs all the time (it has a schedule of its own and
+    // takes requests from here); an agent started by a timer on the machine never asks.
+    function backupWhy(c) {
+      if (isZero(c.seen_at)) return html`This machine has not checked in yet, so it cannot be asked from here. Start the backup on the machine.`;
+      if (!c.managed) return html`The machine ignores requests from here. Turn that on with <span class="mono">hoard-agent manage on</span> on the machine, then restart the agent.`;
+      if (!c.schedule) return html`Its agent is started by a timer on the machine, so it cannot be started from here. Start the backup on the machine.`;
+      return "";
+    }
+    const backupNoteView = () => backupNote ? html`<p class="msg ${backupNote.kind || ""}">${backupNote.text}${backupNote.link ? html` <a href="${backupNote.link}">See it under Activity</a>` : ""}</p>` : "";
+
     // ----- attention -----
     function attention(c) {
       const out = [], a = c.anomaly, st = S.status;
       if (a) {
-        const lock = /lock/i.test(a.hold_error || "");
+        const lock = /\block(ed)?\b/i.test(a.hold_error || "");
         const since = ((a.hold_error || "").match(/lock was created at (\d{4}-\d\d-\d\d \d\d:\d\d)/) || [])[1];
         out.push(html`<section class="attention" aria-label="Needs a look">
           <h2>${fmtNum(a.files_before - a.files_after)} files disappeared between two backups</h2>
@@ -127,17 +159,18 @@
           <p class="msg" id="anMsg"></p></section>`);
       }
       const o = (st.outcomes || {})[host];
-      if (o && !o.ok) out.push(html`<section class="attention bad"><h2>The last backup failed${o.consecutive_failures > 1 ? ", " + o.consecutive_failures + " times in a row" : ""}</h2>
-        <p class="mono">${o.message}</p><p>The machine's agent log has the details. Fix the cause there, then press Back up now.</p><div class="actions"><button class="btn warn" data-act="backup">Back up now</button></div></section>`);
+      if (o && !o.ok) out.push(html`<section class="attention bad"><h2>The last backup failed${isZero(o.at) ? "" : " " + fmtAgo(o.at) + " (" + fmtWhen(o.at) + ")"}${o.consecutive_failures > 1 ? ", " + o.consecutive_failures + " times in a row" : ""}</h2>
+        <p class="mono">${o.message}</p><p>The machine's agent log has the details. Fix the cause there, then back up again.</p><div class="actions"><button class="btn warn" data-act="backup">Back up again</button></div>${backupNoteView()}</section>`);
       if (c.stale) out.push(html`<section class="attention bad"><h2>Overdue</h2>
-        <p>The last backup was ${fmtAgo(c.last_snapshot)}; the limit is ${limitText()}. Usually the machine was off or asleep, or its agent stopped. Start the agent on the machine, then press Back up now.</p><div class="actions"><button class="btn warn" data-act="backup">Back up now</button></div></section>`);
+        <p>The last backup was ${fmtAgo(c.last_snapshot)}; the limit is ${limitText()}. Usually the machine was off or asleep, or its agent stopped. Start the agent on the machine, then press Back up now.</p><div class="actions"><button class="btn warn" data-act="backup">Back up now</button></div>${backupNoteView()}</section>`);
       if ((c.missing_paths || []).length) out.push(html`<section class="attention"><h2>A folder this server requires is not in its backups</h2>
-        <p>Missing: <span class="mono">${c.missing_paths.join(", ")}</span>. The machine may have remote management turned off, or its settings changed. Check the folders below and the machine's agent.</p></section>`);
+        <p>Missing: <span class="mono">${c.missing_paths.join(", ")}</span>. The machine may ignore settings saved here, or its settings changed. Check the folders and the machine's agent.</p>
+        <div class="actions"><button class="btn warn" data-act="edit" data-card="what">Check the folders</button></div><p class="msg"></p></section>`);
       if (c.management_off) out.push(html`<section class="attention"><h2>It ignores the settings saved here</h2>
-        <p>Remote management is off on the machine, so it decides by itself what it backs up. Turn it on there with <span class="mono">hoard-agent manage on</span>, then restart the agent.</p></section>`);
+        <p>The machine decides by itself what it backs up. Run <span class="mono">hoard-agent manage on</span> on the machine, then restart the agent.</p></section>`);
       if (!(c.offsite || []).length) out.push(html`<section class="attention"><h2>Not offsite</h2>
         <p>No offsite storage is chosen for this machine, so its backups exist only on this server.</p>
-        <div class="actions"><button class="btn warn" data-act="edit" data-card="where">Choose storages</button></div></section>`);
+        <div class="actions"><button class="btn warn" data-act="edit" data-card="where">Choose storages</button></div><p class="msg" id="offMsg"></p></section>`);
       if (st.private_repos && !c.own_repo && !isZero(c.last_snapshot)) out.push(html`<section class="attention"><h2>Enrol it again</h2>
         <p>This machine still uses the shared storage area, which machines can no longer reach. Enrol it again to give it its own login; its old backups stay readable here.</p>
         <div class="actions"><a class="btn warn" href="#/machines/~new">Add a machine</a></div></section>`);
@@ -150,18 +183,19 @@
 
     // ----- When -----
     function whenView(editing) {
-      const s = settings() || {}, sched = s.schedule || row().schedule || "";
+      const sched = curSched();
       const own = (cfg.schedule.stale_after_hosts || {})[host] || "";
       if (!editing) return html`<div class="cap">When</div>
         <div>${isHHMM(sched) ? html`Every night at <span class="chip">${sched}</span>` : sched ? "Every " + sched : "No schedule is known: the machine starts its backups by a timer or by hand."}</div>
         <p class="hint">Alert me if no backup for ${limitText()}.</p>
         <button class="linkbtn" data-act="edit" data-card="when">Change schedule</button>`;
       return html`<div class="cap">When</div><div class="form">
-        ${cc.own_repo ? html`<label class="field">Back up at (a time such as 21:00, or an interval such as 2h; empty = only by hand or by a timer on the machine)<input id="fWhenSched" value="${sched}"></label>`
-          : html`<p class="hint">This machine uses the shared storage area, so its schedule is set on the machine itself.</p>`}
+        ${!cc.own_repo ? html`<p class="hint">This machine uses the shared storage area, so its schedule is set on the machine itself.</p>`
+          : !seen() ? html`<p class="hint">This machine has not checked in yet, so its folders are not known here. Set the schedule after its first check-in.</p>`
+          : html`<label class="field">Back up at (a time such as 21:00, or an interval such as 2h; empty = only by hand or by a timer on the machine)<input id="fWhenSched" value="${sched}"></label>`}
         <label class="field">Overdue after (for example 36h; empty = the general rule, ${fmtGoDur(cfg.schedule.stale_after) || "not set"})<input id="fWhenStale" value="${shortDur(own)}"></label>
         <div class="actions"><button class="btn pri" data-act="save-when">Save</button><button class="btn" data-act="cancel-edit">Cancel</button></div>
-        <p class="msg" id="whenMsg"></p></div>`;
+        <div id="whenAdopt"></div><p class="msg" id="whenMsg"></p></div>`;
     }
 
     // ----- Where -----
@@ -191,9 +225,9 @@
 
     // ----- What -----
     function stateSentence() {
-      const info = cc.info || {}, seen = !isZero(info.seen_at);
-      if (!seen) return "This machine has not checked in yet (it needs hoard-agent 0.33 or newer). Settings saved here wait for it.";
-      if (!info.managed) return "Remote management is off on this machine, so it ignores settings saved here. Turn it on there with hoard-agent manage on, then restart the agent. Shown here is what it runs now.";
+      const info = cc.info || {};
+      if (!seen()) return html`This machine has not checked in yet (it needs <span class="mono">hoard-agent</span> 0.33 or newer). Settings saved here wait for it.`;
+      if (!info.managed) return html`The machine ignores settings saved here. Turn that on there with <span class="mono">hoard-agent manage on</span>, then restart the agent. Shown here is what it runs now.`;
       if (cc.pending) return "Saved settings (version " + cc.desired_version + ") wait for the machine to fetch them; it last checked in " + fmtAgo(info.seen_at) + " and runs version " + (info.applied_version || 0) + ".";
       return "In sync: the machine checked in " + fmtAgo(info.seen_at) + (cc.desired ? " and runs version " + cc.desired_version + " of the settings saved here." : " and runs its own settings, shown here.");
     }
@@ -212,11 +246,11 @@
           ${ex.length || exf.length ? html`<details><summary class="hint">Show the exclude list</summary>${ex.concat(exf).map(x => html`<div class="mono">${x}</div>`)}</details>` : ""}
           <div class="note"><strong>Not covered:</strong> everything on this machine outside the folders above is not backed up.</div>
           <p class="hint">${info.agent_version ? "Agent " + info.agent_version + ". " : ""}${stateSentence()}</p>
-          ${!isZero(info.seen_at) && (extra.length || (loc.excludes || []).length) ? html`<p class="hint"><strong>Chosen on the machine itself:</strong> ${extra.length ? "extra folders " + extra.join(", ") : "no extra folders"}${(loc.excludes || []).length ? "; its own excludes " + loc.excludes.join(", ") : ""}.</p>` : ""}
+          ${seen() && (extra.length || (loc.excludes || []).length) ? html`<p class="hint"><strong>Chosen on the machine itself:</strong> ${extra.length ? "extra folders " + extra.join(", ") : "no extra folders"}${(loc.excludes || []).length ? "; its own excludes " + loc.excludes.join(", ") : ""}.</p>` : ""}
           ${(info.ignored_excludes || []).length ? html`<p class="msg err">Ignored on the machine because they could reach a folder this server requires: ${info.ignored_excludes.join(", ")}</p>` : ""}
           <button class="linkbtn" data-act="edit" data-card="what">Edit folders and excludes</button>`;
       }
-      if (!cc.own_repo) return html`<div class="cap">What is backed up</div><p class="hint">This machine uses the shared storage area, so what it backs up is set on the machine itself. Enrol it again to manage it from here.</p><button class="btn" data-act="cancel-edit">Close</button>`;
+      if (!cc.own_repo) return html`<div class="cap">What is backed up</div><p class="hint">This machine uses the shared storage area, so what it backs up is set on the machine itself. Enrol it again to change it from here.</p><button class="btn" data-act="cancel-edit">Close</button>`;
       return html`<div class="cap">What is backed up</div><div class="form"><div class="fields">
         <label class="field wide">Folders the machine must back up (one absolute path per line; the machine can add its own, not remove these)<textarea id="fPaths">${(s.paths || []).join("\n")}</textarea></label>
         <label class="field wide">Excludes (one pattern per line; only these apply inside the folders above)<textarea id="fExcludes">${(s.excludes || []).join("\n")}</textarea></label>
@@ -226,29 +260,31 @@
         <label class="field">Priority (nice, 0–19)<input id="fNice" inputmode="numeric" value="${s.nice || 0}"></label>
         <label class="field">Disk priority<select id="fIonice"><option value="">normal</option><option value="idle"${s.ionice_class === "idle" ? raw(" selected") : ""}>only when the disk is idle</option><option value="best-effort"${s.ionice_class === "best-effort" ? raw(" selected") : ""}>best effort</option></select></label>
         <label class="field">Files read at once (0 = the default)<input id="fReadConc" inputmode="numeric" value="${s.read_concurrency || 0}"></label>
-        <label class="check"><input type="checkbox" id="fCaches"${s.exclude_caches ? raw(" checked") : ""}> Skip cache folders (marked with CACHEDIR.TAG)</label>
+        <label class="check"><input type="checkbox" id="fCaches"${s.exclude_caches ? raw(" checked") : ""}> Skip cache folders (marked with <span class="mono">CACHEDIR.TAG</span>)</label>
         <label class="check"><input type="checkbox" id="fNoScan"${s.no_scan ? raw(" checked") : ""}> No pre-scan (starts faster, shows no percentage)</label>
         </div><div class="actions"><button class="btn pri" data-act="save-what">Save for this machine</button><button class="btn" data-act="cancel-edit">Cancel</button></div>
-        <p class="msg" id="whatMsg"></p></div>`;
+        <div id="whatAdopt"></div><p class="msg" id="whatMsg"></p></div>`;
     }
 
     // ----- Recent backups and keep rules -----
-    function recentView(editing) {
+    function snapsView() {
+      if (snapsState === "loading") return html`<p class="empty">Loading the backups…</p>`;
+      if (snapsState === "error") return html`<p class="msg err">The backups could not be listed: ${snapsError}.</p><button class="btn" data-act="reload-snaps">Try again</button>`;
+      const list = (snaps || []).slice(0, 5);
+      return list.length ? html`<div class="rows">${list.map(s => html`<div class="row"><span class="grow">${fmtWhen(s.time)}</span>
+          <span class="meta">${s.summary ? plural(s.summary.total_files_processed, "file", "files") : ""}</span>
+          <span class="meta">${s.summary ? fmtBytes(s.summary.data_added) + " new" : ""}</span>
+          ${(s.tags || []).some(t => t === "hold" || t === "pin") ? html`<span class="chip">kept</span>` : ""}
+          <a href="${link("restore", host, s.short_id)}">Browse</a></div>`)}</div>
+          <a href="${link("restore", host)}">All backups →</a>`
+        : html`<p class="empty">No backup yet.</p>`;
+    }
+    function keepView(editing) {
       const own = (cfg.retention.hosts || {})[host];
       const rules = own || cfg.retention;
-      const list = (snaps || []).slice(0, 5);
-      const head = html`<div class="cap">Recent backups</div>
-        ${snaps === null ? html`<p class="msg err">The backups could not be listed. Reload the page to try again.</p>`
-          : list.length ? html`<div class="rows">${list.map(s => html`<div class="row"><span class="grow">${fmtWhen(s.time)}</span>
-              <span class="meta">${s.summary ? plural(s.summary.total_files_processed, "file", "files") : ""}</span>
-              <span class="meta">${s.summary ? fmtBytes(s.summary.data_added) + " new" : ""}</span>
-              ${(s.tags || []).some(t => t === "hold" || t === "pin") ? html`<span class="chip">kept</span>` : ""}
-              <a href="${link("restore", host, s.short_id)}">Browse</a></div>`)}</div>
-              <a href="${link("restore", host)}">All backups →</a>`
-          : html`<p class="empty">No backup yet.</p>`}`;
-      if (!editing) return html`${head}<p class="hint">${keepSentence(rules)} ${own ? "These rules are for this machine only. " : ""}<button class="linkbtn" data-act="edit" data-card="keep">${own ? "Change this machine's rules" : "Different rules for this machine"}</button></p>`;
+      if (!editing) return html`<p class="hint">${keepSentence(rules)} ${own ? "These rules are for this machine only. " : ""}<button class="linkbtn" data-act="edit" data-card="keep">${own ? "Change this machine's rules" : "Different rules for this machine"}</button></p>`;
       const r = rules, f = (id, label, val) => html`<label class="field">${label}<input id="${id}" inputmode="numeric" value="${val || 0}"></label>`;
-      return html`${head}<div class="form"><p class="hint">How many backups of this machine to keep, by age. These replace the general rules for this machine.</p><div class="fields">
+      return html`<div class="form"><p class="hint">How many backups of this machine to keep, by age. These replace the general rules for this machine.</p><div class="fields">
         ${f("kLast", "Last", r.keep_last)}${f("kHourly", "Hourly", r.keep_hourly)}${f("kDaily", "Daily", r.keep_daily)}
         ${f("kWeekly", "Weekly", r.keep_weekly)}${f("kMonthly", "Monthly", r.keep_monthly)}${f("kYearly", "Yearly", r.keep_yearly)}
         <label class="field">Everything within (for example 48h, 7d; empty = off)<input id="kWithin" value="${r.keep_within || ""}"></label></div>
@@ -258,14 +294,24 @@
 
     // ----- saving -----
     const num = id => parseInt($("#" + id).value, 10) || 0;
-    async function saveSettings(patch) {
+    // Saves the settings with `patch` changed and everything else as the server has it. When the
+    // server has no settings saved for the machine, the machine's own would become required
+    // ones: that needs `adopt` (the user confirmed); the thrown error carries what would be saved.
+    async function saveSettings(patch, adopt) {
       const fresh = await getJSON(qs("/api/clients/config", { host }), { timeout: 0 });
-      const base = fresh.desired || (fresh.info && fresh.info.settings) || {};
+      const saved = fresh.desired || null, reported = (fresh.info && fresh.info.settings) || null;
+      const checkedIn = !!(fresh.info && !isZero(fresh.info.seen_at));
       const settings = Object.assign({ paths: [], excludes: [], exclude_files: [], exclude_if_present: [], exclude_larger_than: "",
-        exclude_caches: false, schedule: "", no_scan: false, read_concurrency: 0, nice: 0, ionice_class: "" }, base, patch);
+        exclude_caches: false, schedule: "", no_scan: false, read_concurrency: 0, nice: 0, ionice_class: "" }, saved || (checkedIn ? reported : null) || {}, patch);
+      if (!saved && checkedIn && !adopt) throw Object.assign(new Error("needs confirmation"), { adopt: settings });
       return postJSON("/api/clients/config", { host, settings }, { timeout: 0 });
     }
-    const savedText = ver => "Saved as version " + ver + ". A machine whose agent runs all the time fetches it within a minute; one started by a timer at its next run.";
+    function askAdopt(box, s, what, button, run) {
+      pending = { box, run };
+      setHTML($("#" + box), html`<div class="note"><p>Saving ${what} here also makes the server keep this machine's current settings: ${plural((s.paths || []).length, "folder", "folders")}, ${plural((s.excludes || []).length + (s.exclude_files || []).length, "exclude", "excludes")}. The machine keeps what it added itself.</p>
+        <div class="actions"><button class="btn pri" data-act="adopt-save">${button}</button><button class="btn" data-act="adopt-cancel">Cancel</button></div></div>`);
+    }
+    const savedText = ver => "Saved as version " + ver + ". The machine fetches it within a minute.";
     async function saveStale(value) {
       const fresh = await getConfig();
       const hosts = Object.assign({}, fresh.schedule.stale_after_hosts || {});
@@ -275,41 +321,77 @@
 
     v.act("edit", el => {
       const card = el.dataset.card;
+      if (!ready()) {
+        const box = el.closest(".attention"), m = (box && $(".msg", box)) || $("#mMsg");
+        say(m, settingsLoading ? "The settings are still loading." : "The settings did not load: " + (loadError || "no reason given") + ". Try again.", settingsLoading ? "" : "err");
+        return;
+      }
       if (card === "when") setHTML($("#mWhen"), whenView(true));
       if (card === "where") { setHTML($("#mWhere"), whereView(true)); $("#mWhere").scrollIntoView({ block: "nearest" }); }
-      if (card === "what") setHTML($("#mWhat"), whatView(true));
-      if (card === "keep") setHTML($("#mRecent"), recentView(true));
+      if (card === "what") { setHTML($("#mWhat"), whatView(true)); $("#mWhat").scrollIntoView({ block: "nearest" }); }
+      if (card === "keep") setHTML($("#mKeep"), keepView(true));
     });
-    v.act("cancel-edit", () => paintCards());
+    v.act("cancel-edit", () => { pending = null; paintCards(); });
+    v.act("reload-settings", async () => {
+      settingsLoading = true;
+      paintCards();
+      await reload();
+    });
+    v.act("reload-snaps", () => loadSnaps());
+    v.act("adopt-save", () => { if (pending) pending.run(true); });
+    v.act("adopt-cancel", () => { if (pending) setHTML($("#" + pending.box), html``); pending = null; });
     v.change("where-box", () => { const c = $("input[name=whereMode][value=choose]"); if (c) c.checked = true; });
-    v.act("save-when", async () => {
+
+    async function doSaveWhen(adopt) {
       const m = $("#whenMsg");
+      let ver = 0;
       try {
+        say(m, "");
         const sched = $("#fWhenSched"), stale = $("#fWhenStale").value.trim();
-        if (sched && sched.value.trim() !== ((settings() || {}).schedule || "")) {
-          const j = await saveSettings({ schedule: sched.value.trim() });
-          say(m, savedText(j.version), "ok");
+        const schedChanged = !!sched && sched.value.trim() !== curSched();
+        const staleChanged = stale !== shortDur((cfg.schedule.stale_after_hosts || {})[host] || "");
+        if (!schedChanged && !staleChanged) { say(m, "Nothing was changed."); return; }
+        if (schedChanged) {
+          try { ver = (await saveSettings({ schedule: sched.value.trim() }, adopt)).version; } catch (e) {
+            if (e.adopt) { askAdopt("whenAdopt", e.adopt, "a schedule", "Save schedule and these settings", doSaveWhen); return; }
+            throw e;
+          }
         }
-        if (stale !== shortDur((cfg.schedule.stale_after_hosts || {})[host] || "")) await saveStale(stale);
-        await reload("Saved.");
+        if (staleChanged) {
+          try { await saveStale(stale); } catch (e) {
+            if (!ver) throw e;
+            await loadSettings();
+            paintLive();
+            say(m, "The schedule was saved as version " + ver + ". The overdue limit was not saved: " + e.message, "err");
+            return;
+          }
+        }
+        await reload((ver ? savedText(ver) + " " : "") + (staleChanged ? "The overdue limit is saved." : ""));
       } catch (e) { say(m, "Not saved: " + e.message, "err"); }
-    });
+    }
+    v.act("save-when", () => doSaveWhen(false));
     v.act("save-where", async () => {
-      const m = $("#whereMsg");
-      const follow = $("input[name=whereMode][value=follow]").checked;
-      const ids = $$("#mWhere input[data-change=where-box]:not(:disabled)").filter(x => x.checked).map(x => x.dataset.id);
-      try { await postJSON("/api/clients/offsite", { host, storages: follow ? null : ids }); await refreshStatus(); await reload("Saved. The next copy offsite follows this choice."); }
-      catch (e) { say(m, "Not saved: " + e.message, "err"); }
-    });
-    v.act("save-what", async () => {
-      const m = $("#whatMsg");
       try {
+        const follow = $("input[name=whereMode][value=follow]").checked;
+        const ids = $$("#mWhere input[data-change=where-box]:not(:disabled)").filter(x => x.checked).map(x => x.dataset.id);
+        await postJSON("/api/clients/offsite", { host, storages: follow ? null : ids });
+        await refreshStatus();
+        await reload("Saved. The next copy offsite follows this choice.");
+      } catch (e) { say($("#whereMsg"), "Not saved: " + e.message, "err"); }
+    });
+    async function doSaveWhat(adopt) {
+      try {
+        say($("#whatMsg"), "");
         const j = await saveSettings({ paths: lines($("#fPaths").value), excludes: lines($("#fExcludes").value), exclude_files: lines($("#fExFiles").value),
           exclude_if_present: $("#fIfPresent").value.split(",").map(x => x.trim()).filter(Boolean), exclude_larger_than: $("#fLarger").value.trim(),
-          exclude_caches: $("#fCaches").checked, no_scan: $("#fNoScan").checked, read_concurrency: num("fReadConc"), nice: num("fNice"), ionice_class: $("#fIonice").value });
+          exclude_caches: $("#fCaches").checked, no_scan: $("#fNoScan").checked, read_concurrency: num("fReadConc"), nice: num("fNice"), ionice_class: $("#fIonice").value }, adopt);
         await reload(savedText(j.version));
-      } catch (e) { say(m, "Not saved: " + e.message, "err"); }
-    });
+      } catch (e) {
+        if (e.adopt) { askAdopt("whatAdopt", e.adopt, "these folders", "Save these settings", doSaveWhat); return; }
+        say($("#whatMsg"), "Not saved: " + e.message, "err");
+      }
+    }
+    v.act("save-what", () => doSaveWhat(false));
     async function saveKeep(rule) {
       const fresh = await getConfig();
       const hosts = Object.assign({}, fresh.retention.hosts || {});
@@ -328,8 +410,13 @@
       catch (e) { say($("#keepMsg"), "Not saved: " + e.message, "err"); }
     });
     v.act("backup", async () => {
-      try { await postJSON("/api/clients/backup", { host }, { timeout: 0 }); go(withQuery("#/activity", { asked: host })); }
-      catch (e) { say($("#mMsg"), "Could not ask the machine: " + e.message, "err"); }
+      const why = backupWhy(row());
+      if (why) { backupNote = { text: why, kind: "err" }; paintLive(); return; }
+      try {
+        await postJSON("/api/clients/backup", { host });
+        backupNote = { text: "The request was sent. The machine starts within a minute.", kind: "ok", link: withQuery("#/activity", { asked: host }) };
+      } catch (e) { backupNote = { text: "Could not ask the machine: " + e.message, kind: "err" }; }
+      paintLive();
     });
     v.act("unlock", async () => {
       say($("#anMsg"), "Clearing the stale lock…");
@@ -343,7 +430,11 @@
 
     v.on("status", paintLive);
     paintLive();
-    await load();
+    paintCards();
+    paintSnaps();
+    loadSnaps(); // slow and separate: only #mSnaps is repainted when it answers
+    await loadSettings();
+    paintLive();
     paintCards();
   }
 
@@ -355,7 +446,7 @@
     setHTML(v.el, html`<div class="split">${side(S.status, "")}<div class="page">
       <header class="page-head"><div><h1 class="title">Add a machine</h1><p class="lead">A one-time code sets the machine up: its address here, its own login and its encryption password. Nothing to copy by hand.</p></div></header>
       <section class="card"><ol class="rows" style="margin:0;padding:0;list-style:none">
-        <li class="row">1. Install hoard-agent on the machine (README: "Quick start — client").</li>
+        <li class="row">1. Install <span class="mono">hoard-agent</span> on the machine (README: "Quick start — client").</li>
         <li class="row"><span class="grow">2. Create a one-time code here.</span><button class="btn pri" data-act="mint">Create a code</button></li>
         <li class="row">3. Run the command below on the machine. It appears in the list after its first check-in.</li></ol>
         <div id="enrolOut"></div><p class="msg" id="enrolMsg"></p></section>
