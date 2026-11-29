@@ -117,8 +117,9 @@ func (s *Scheduler) ServerBackup(ctx context.Context, name string) {
 // cancelled.
 func (s *Scheduler) serverBackupTo(ctx context.Context, set config.ServerFolders, o config.Offsite, excludes []string, pathErr error) (*state.Anomaly, bool) {
 	res := state.JobResult{Job: "server-backup:" + set.Name, Target: o.ID, StartedAt: time.Now()}
-	// failed records err; it reports true when the run was cancelled.
-	failed := func(err error, out string) bool {
+	// failed records err; it reports true when the run was cancelled. atOnce
+	// marks a cause that is alerted on its first occurrence (see folderOutcome).
+	failed := func(err error, out string, atOnce bool) bool {
 		res.EndedAt, res.Output = time.Now(), out
 		if ctx.Err() == context.Canceled {
 			res.Message = "cancelled"
@@ -129,18 +130,18 @@ func (s *Scheduler) serverBackupTo(ctx context.Context, set config.ServerFolders
 		res.Message = err.Error()
 		s.store.RecordJob(res)
 		s.log.Error("server backup failed", "set", set.Name, "storage", o.Label, "err", err)
-		s.folderOutcome(set.Name, o, false, res.Message)
+		s.folderOutcome(set.Name, o, false, res.Message, atOnce)
 		return false
 	}
 	if pathErr != nil {
-		return nil, failed(pathErr, "")
+		return nil, failed(pathErr, "", true)
 	}
 
 	repo := s.offsiteC(o) // carries the storage's upload limit
 	// The newest snapshot of this set before the run, for the mass-deletion check.
 	snaps, err := repo.Snapshots(ctx)
 	if err != nil {
-		return nil, failed(err, "")
+		return nil, failed(err, "", false)
 	}
 	var before *restic.Snapshot
 	if sn := newestSnapshot(snaps, set.Name); sn != nil {
@@ -164,7 +165,7 @@ func (s *Scheduler) serverBackupTo(ctx context.Context, set config.ServerFolders
 		err = errors.New("restic reported no snapshot")
 	}
 	if err != nil {
-		return nil, failed(err, out)
+		return nil, failed(err, out, false)
 	}
 
 	if r.TotalFiles == 0 {
@@ -175,7 +176,7 @@ func (s *Scheduler) serverBackupTo(ctx context.Context, set config.ServerFolders
 		if r.WarningCount > 0 {
 			msg += fmt.Sprintf(" · %d files could not be read", r.WarningCount)
 		}
-		if failed(errors.New(msg), out) {
+		if failed(errors.New(msg), out, true) {
 			return nil, true
 		}
 	} else {
@@ -186,7 +187,7 @@ func (s *Scheduler) serverBackupTo(ctx context.Context, set config.ServerFolders
 		}
 		s.store.RecordJob(res)
 		s.log.Info("server backup ok", "set", set.Name, "storage", o.Label)
-		s.folderOutcome(set.Name, o, true, res.Message)
+		s.folderOutcome(set.Name, o, true, res.Message, false)
 	}
 
 	// Also after a run that found no files: the backup before it is the one to
@@ -206,8 +207,12 @@ func (s *Scheduler) serverBackupTo(ctx context.Context, set config.ServerFolders
 
 // folderOutcome keeps the consecutive-failure count of one set on one storage
 // (key "server-backup:<name>@<id>") and alerts when it first reaches
-// alert.failure_threshold, like a client whose backups keep failing.
-func (s *Scheduler) folderOutcome(name string, o config.Offsite, ok bool, msg string) {
+// alert.failure_threshold, like a client whose backups keep failing. atOnce
+// marks a failure that will not go away by itself and means nothing is being
+// backed up (a selected folder is missing, outside the root or a symlink; no
+// files were found): it is alerted the first time it is seen, and not again
+// while the message stays the same.
+func (s *Scheduler) folderOutcome(name string, o config.Offsite, ok bool, msg string, atOnce bool) {
 	key := state.JobKey("server-backup:"+name, o.ID)
 	prev := s.store.OutcomeFor(key)
 	n := 0
@@ -220,7 +225,9 @@ func (s *Scheduler) folderOutcome(name string, o config.Offsite, ok bool, msg st
 	if threshold <= 0 {
 		threshold = 3
 	}
-	if !ok && al.OnFailure && n >= threshold && prev.ConsecutiveFailures < threshold {
+	reached := n >= threshold && prev.ConsecutiveFailures < threshold
+	fresh := atOnce && (prev.ConsecutiveFailures == 0 || prev.Message != msg)
+	if !ok && al.OnFailure && (reached || fresh) {
 		s.alert("server folder backup failing", fmt.Sprintf("%s to %s: %s (failed %d times)", name, o.Label, msg, n))
 	}
 }

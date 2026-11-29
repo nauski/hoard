@@ -12,6 +12,7 @@ import (
 
 	"github.com/nauski/hoard/internal/config"
 	"github.com/nauski/hoard/internal/restic"
+	"github.com/nauski/hoard/internal/state"
 )
 
 // addSet adds folder set name over a fresh directory holding n files and
@@ -411,5 +412,75 @@ func TestServerBackupFailsWhenAFolderBecameASymlink(t *testing.T) {
 	}
 	if len(hostSnaps(t, repos["a"], "nas")) != 0 {
 		t.Fatal("a snapshot was written for a folder that is a symlink")
+	}
+}
+
+// A missing folder and a run without files are alerted the first time, not
+// after alert.failure_threshold failures, and not again while the cause stays
+// the same, except where the threshold alert falls due anyway.
+func TestServerBackupPathAndEmptyFailuresAlertAtOnce(t *testing.T) {
+	s, _ := folderSched(t, "a")
+	note := &recordingNotifier{}
+	s.SetNotifier(note)
+	s.cfg.Update(func(c *config.Config) { c.Alert = config.Alert{OnFailure: true, FailureThreshold: 3} })
+	dir := addSet(t, s, "nas", 1, "a")
+	ctx := context.Background()
+
+	// No files under the folder.
+	if err := os.Remove(filepath.Join(dir, "0")); err != nil {
+		t.Fatal(err)
+	}
+	s.ServerBackup(ctx, "nas")
+	if note.count() != 1 || !strings.Contains(note.calls[0], "nas") || !strings.Contains(note.calls[0], "no files found") {
+		t.Fatalf("alerts after the first empty run = %v, want one saying no files were found", note.calls)
+	}
+	s.ServerBackup(ctx, "nas")
+	if note.count() != 1 {
+		t.Fatalf("the same cause alerted again on the next run: %v", note.calls)
+	}
+
+	// The cause changes: the folder is gone. That is told at once too.
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	s.ServerBackup(ctx, "nas") // third failure in a row: also the threshold
+	if note.count() != 2 || !strings.Contains(note.calls[1], "does not exist") {
+		t.Fatalf("alerts after the folder vanished = %v, want a second one naming the missing folder", note.calls)
+	}
+	s.ServerBackup(ctx, "nas")
+	if note.count() != 2 {
+		t.Fatalf("alerted again while nothing changed: %v", note.calls)
+	}
+
+	// alert.on_failure off: no alert at all.
+	note2 := &recordingNotifier{}
+	s.SetNotifier(note2)
+	s.cfg.Update(func(c *config.Config) { c.Alert = config.Alert{FailureThreshold: 3} })
+	s.store.SetOutcome("server-backup:nas@a", state.Outcome{OK: true})
+	s.ServerBackup(ctx, "nas")
+	if note2.count() != 0 {
+		t.Fatalf("alerted although alert.on_failure is off: %v", note2.calls)
+	}
+}
+
+// The threshold alert still falls due for a cause that was told at once.
+func TestServerBackupImmediateAlertKeepsTheThresholdAlert(t *testing.T) {
+	s, _ := folderSched(t, "a")
+	note := &recordingNotifier{}
+	s.SetNotifier(note)
+	s.cfg.Update(func(c *config.Config) { c.Alert = config.Alert{OnFailure: true, FailureThreshold: 2} })
+	dir := addSet(t, s, "nas", 1, "a")
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	for want := 1; want <= 2; want++ {
+		s.ServerBackup(context.Background(), "nas")
+		if note.count() != want {
+			t.Fatalf("run %d: alerts = %v, want %d", want, note.calls, want)
+		}
+	}
+	s.ServerBackup(context.Background(), "nas")
+	if note.count() != 2 {
+		t.Fatalf("alerted above the threshold: %v", note.calls)
 	}
 }
