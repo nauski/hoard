@@ -13,16 +13,10 @@ import (
 	"github.com/nauski/hoard/internal/state"
 )
 
-// newestSnapshot returns host's newest snapshot among snaps, nil if none. A
-// snapshot whose summary says it holds no files does not count: it is what a
-// run over empty folders (a dataset that is not mounted) leaves behind, and
-// it is neither a backup to show as fresh nor one to compare the next with.
+// newestSnapshot returns host's newest snapshot among snaps, nil if none.
 func newestSnapshot(snaps []restic.Snapshot, host string) *restic.Snapshot {
 	var newest *restic.Snapshot
 	for i, sn := range snaps {
-		if sn.Summary != nil && sn.Summary.TotalFilesProcessed == 0 {
-			continue
-		}
 		if sn.Hostname == host && (newest == nil || sn.Time.After(newest.Time)) {
 			newest = &snaps[i]
 		}
@@ -60,6 +54,12 @@ func (s *Scheduler) RefreshFolders(ctx context.Context) {
 		if err != nil {
 			s.log.Warn("refresh folder sets: snapshots failed", "storage", o.Label, "err", err)
 		}
+		// A snapshot whose summary says it holds no files is what a run over
+		// empty folders (a dataset that is not mounted) leaves behind. That run
+		// failed; its snapshot is not a backup to show as fresh.
+		snaps = slices.DeleteFunc(snaps, func(sn restic.Snapshot) bool {
+			return sn.Summary != nil && sn.Summary.TotalFilesProcessed == 0
+		})
 		cache[o.ID] = listing{snaps, err == nil}
 		return cache[o.ID]
 	}

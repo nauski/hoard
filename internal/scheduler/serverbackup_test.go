@@ -214,6 +214,14 @@ func TestServerBackupHoldsPreviousSnapshotOnMassDeletion(t *testing.T) {
 	if got := s.store.Snapshot().Clients["nas"].Anomaly; got == nil || got.PrevID != a.PrevID {
 		t.Fatalf("anomaly lost on refresh: %+v", got)
 	}
+	// The folders stay empty: the deletion is not reported again on the next run.
+	s.ServerBackup(ctx, "nas")
+	if note.count() != 1 {
+		t.Fatalf("the same deletion was alerted again: %v", note.calls)
+	}
+	if got := s.store.Snapshot().Clients["nas"].Anomaly; got == nil || got.PrevID != a.PrevID || !got.Held {
+		t.Fatalf("anomaly after another empty run = %+v, want it unchanged", got)
+	}
 }
 
 func TestServerBackupWaitsForARunningJob(t *testing.T) {

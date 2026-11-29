@@ -138,7 +138,9 @@ func (s *Scheduler) serverBackupTo(ctx context.Context, set config.ServerFolders
 	}
 
 	repo := s.offsiteC(o) // carries the storage's upload limit
-	// The newest snapshot of this set before the run, for the mass-deletion check.
+	// The newest snapshot of this set before the run, for the mass-deletion
+	// check. An empty one from a failed run counts here: the deletion was
+	// reported when it was written and is not reported again on every run.
 	snaps, err := repo.Snapshots(ctx)
 	if err != nil {
 		return nil, failed(err, "", false)
@@ -171,7 +173,7 @@ func (s *Scheduler) serverBackupTo(ctx context.Context, set config.ServerFolders
 	if r.TotalFiles == 0 {
 		// restic succeeded but read no file at all: the folders are empty, as the
 		// mountpoint of a dataset that is not mounted is. Nothing was backed up.
-		// The empty snapshot stays in the repository; newestSnapshot ignores it.
+		// The empty snapshot stays in the repository; RefreshFolders ignores it.
 		msg := "no files found under the selected folders, nothing backed up to " + o.Label
 		if r.WarningCount > 0 {
 			msg += fmt.Sprintf(" · %d files could not be read", r.WarningCount)
