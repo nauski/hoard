@@ -148,6 +148,16 @@
     </div>
   </div>
 
+  <div class="card" id="srvManageCard" hidden>
+    <h2>Manage <span id="smHost" class="mono"></span> <span class="badge b-idle">server</span> <button class="mini" onclick="$('#srvManageCard').hidden=true">close</button></h2>
+    <div class="sub" style="margin-bottom:8px">Folders, schedule and storages of a folder set are edited under Settings → This server's folders.</div>
+    <div class="setgrid">
+      <div><label class="sub">Stale after (e.g. 26h; blank = the default)</label><input id="smStale" type="text"></div>
+      <div style="grid-column:1/-1"><label class="sub">Retention override (JSON; blank = the default policy)</label><textarea id="smRet" rows="2" style="width:100%;font-family:ui-monospace,monospace" placeholder='{"keep_daily":14,"keep_monthly":12}'></textarea></div>
+    </div>
+    <div class="bar" style="margin-top:10px"><button onclick="saveServerManage()">Save</button><span id="smMsg" class="sub"></span></div>
+  </div>
+
   <div class="card">
     <h2>Clients</h2>
     <table>
@@ -264,6 +274,10 @@
     </div>
     <div id="offsiteList"></div>
     <div class="bar" style="margin-top:10px"><button class="secondary" onclick="addOffsite()">Add storage</button></div>
+    <div class="sub" style="margin:16px 0 8px">This server's folders — folders of the machine hoard runs on, backed up straight to the ticked offsite storages on their own schedule, without a local copy.<span class="help" tabindex="0" data-tip="Each set is stored under its name like a client: it gets a row on the Overview, its own retention and stale threshold, and can be browsed. Files are read as they are; no filesystem snapshot is taken.">ⓘ</span></div>
+    <div id="sfNoRoot" class="sub" hidden>No source root is configured. Set <span class="mono">HOARD_SOURCE_ROOT</span> on the server (README: "Backing up the server's own folders") to choose folders here.</div>
+    <div id="sfList"></div>
+    <div class="bar" style="margin-top:10px"><button class="secondary" id="sfAdd">Add folder set</button><span class="sub" id="sfMsg"></span></div>
     <div class="bar" style="margin-top:14px">
       <button onclick="saveConfig()">Save settings</button>
       <button class="secondary" onclick="downloadKit()">Download recovery kit</button>
@@ -435,7 +449,7 @@ async function refresh(){
       const el = $("#serverJob");
       if(!el) return;
       if(run){
-        el.innerHTML = '▸ '+esc(labels[run]||"Working")+'…';
+        el.innerHTML = '▸ '+esc(run.startsWith("server-backup:") ? "Backing up this server's folders: "+run.slice(14) : (labels[run]||"Working"))+'…';
         el.style.color = "var(--warn)";
       } else {
         // Idle: only reflect the two actions THIS card exposes — Mirror & Verify
@@ -447,7 +461,7 @@ async function refresh(){
         const jobs = st.jobs||{};
         const now = st.now ? new Date(st.now).getTime() : Date.now();
         let newest=null;
-        Object.entries(jobs).forEach(([k,j])=>{ if(["mirror","check"].includes(k.split("@")[0]) && (!newest || (j.ended_at||"")>(newest.ended_at||""))) newest=j; });
+        Object.entries(jobs).forEach(([k,j])=>{ const base=k.split("@")[0]; if((["mirror","check"].includes(base) || base.startsWith("server-backup:")) && (!newest || (j.ended_at||"")>(newest.ended_at||""))) newest=j; });
         const ageMs = newest && newest.ended_at ? (now - new Date(newest.ended_at).getTime()) : Infinity;
         if(newest && (!newest.ok || ageMs < 15000)){
           el.innerHTML = (newest.ok?'✓ ':'✗ ')+(newest.target?esc(jobTitle(newest))+": ":"")+esc(newest.message||"");
@@ -474,9 +488,10 @@ async function refresh(){
       const mmss = s=>Math.floor(s/60)+":"+String(Math.floor(s%60)).padStart(2,"0");
       let line = (p.name||"job");
       if(pct!=null) line += " · "+pct.toFixed(1)+"%";
-      if(p.packs_total>0) line += " · "+p.packs_done+"/"+p.packs_total+" packs";
-      line += " · elapsed "+mmss(elapsed);
-      if(pct!=null && pct>0 && pct<100){ line += " · ETA "+mmss(elapsed*(100-pct)/pct); }
+      const dur = s=>s>=3600?hDur(s):mmss(s); // a server backup can run for many hours
+      if(p.packs_total>0) line += " · "+p.packs_done+"/"+p.packs_total+" "+(p.unit||"packs");
+      line += " · elapsed "+dur(elapsed);
+      if(pct!=null && pct>0 && pct<100){ line += " · ETA "+dur(elapsed*(100-pct)/pct); }
       $("#srvStats").textContent = line;
       const term = $("#srvTerm");
       term.textContent = (p.tail||[]).join("\n");
@@ -516,14 +531,26 @@ async function refresh(){
       const compliance = (c.missing_paths&&c.missing_paths.length ? '<div><span class="badge b-bad" title="The newest backup does not cover a path this server requires">required path missing</span> <span class="sub mono">'+esc(c.missing_paths.join(", "))+'</span></div>' : '')
         + (c.management_off ? '<div><span class="badge b-bad" title="Settings are saved here for this client, but it has remote management turned off and decides by itself what it backs up">management off on client</span></div>' : '');
       const never = !c.last_snapshot || String(c.last_snapshot).startsWith("0001");
-      const st2 = (c.busy ? '<span class="badge b-warn" title="Reporting a backup or restore right now; progress is under Running backups">running now</span> ' : '')
+      const srv = c.kind==="server"; // a folder set of this server
+      let st2 = (c.busy ? '<span class="badge b-warn" title="Reporting a backup or restore right now; progress is under Running backups">running now</span> ' : '')
         + (never ? '<span class="badge b-bad" title="Enrolled, but no backup has finished yet">no backup yet</span>'
            : (c.stale ? '<span class="badge b-bad">stale</span>' : '<span class="badge b-ok">protected</span>'))
         + (c.own_repo ? ' <span class="badge b-idle" title="This machine has its own repository and login; other machines cannot read its backups">own repo</span>' : (st.private_repos ? ' <span class="badge b-warn" title="Still on the shared repo, which clients can no longer reach. Enroll this machine again to give it its own repository.">shared repo: re-enroll</span>' : ''))
         + ' ' + offsiteBadges(c);
-      const manageBtn = ' <button class="mini" data-host="'+esc(c.hostname)+'" onclick="openOffsite(this.dataset.host)">Offsite</button>'
+      let manageBtn = ' <button class="mini" data-host="'+esc(c.hostname)+'" onclick="openOffsite(this.dataset.host)">Offsite</button>'
         + (c.own_repo ? ' <button class="mini" data-host="'+esc(c.hostname)+'" onclick="openManage(this.dataset.host)">Manage</button>' : '');
-      const seenLine = c.seen_at ? '<div class="sub">agent '+esc(c.agent_version||"?")+' · checked in '+age(c.seen_at)+' ago'+(c.managed?' · managed here':'')+'</div>' : '';
+      let seenLine = c.seen_at ? '<div class="sub">agent '+esc(c.agent_version||"?")+' · checked in '+age(c.seen_at)+' ago'+(c.managed?' · managed here':'')+'</div>' : '';
+      if(srv){
+        // No hot copy: no "hot only" / "own repo" state, and no client settings.
+        st2 = (c.busy ? '<span class="badge b-warn" title="Backing up now; progress is under Actions">running now</span> ' : '')
+          + (never ? '<span class="badge b-bad" title="No backup of this folder set has finished yet">no backup yet</span>'
+             : (c.stale ? '<span class="badge b-bad">stale</span>' : '<span class="badge b-ok">protected</span>'))
+          + ' <span class="badge b-idle" title="Folders of this server, backed up straight to offsite storage (no local copy)">server</span> '
+          + ((c.offsite||[]).length ? c.offsite.map(id=>'<span class="badge b-idle">'+esc(storageLabel(id))+'</span>').join(" ")
+             : '<span class="badge b-idle" title="No offsite storage is ticked for this folder set">off</span>');
+        manageBtn = ' <button class="mini" data-host="'+esc(c.hostname)+'" onclick="openServerManage(this.dataset.host)">Manage</button>';
+        seenLine = '<div class="sub">'+(c.schedule?'daily at '+esc(c.schedule):'manual only')+'</div>';
+      }
       const an = c.anomaly;
       const anCell = an ? '<div style="margin-top:4px"><span class="badge b-bad" title="The newest backup has far fewer files than the one before it">'+(an.files_before-an.files_after)+' files vanished</span> '
         + '<button class="mini" data-host="'+esc(c.hostname)+'" data-new="'+esc(an.new_id)+'" data-prev="'+esc(an.prev_id)+'" onclick="reviewAnomaly(this.dataset.host,this.dataset.new,this.dataset.prev)">Review</button> '
@@ -536,6 +563,18 @@ async function refresh(){
         runCell = o.ok
           ? '<span style="color:var(--ok)">✓ ok</span>'
           : '<span style="color:var(--bad)">✗ failed'+(o.consecutive_failures>1?(' ×'+o.consecutive_failures):'')+'</span><div class="sub" title="'+esc(raw).replace(/"/g,'&quot;')+'">'+esc(raw.slice(0,60))+'</div>';
+      }
+      if(srv){
+        // Last run per storage, from the server-backup:<name>@<storage> jobs.
+        const parts=(c.offsite||[]).map(id=>{
+          const key="server-backup:"+c.hostname+"@"+id, j=(st.jobs||{})[key], fails=((st.outcomes||{})[key]||{}).consecutive_failures||0;
+          const label=esc(storageLabel(id)), msg=esc(j&&j.message||"");
+          if(!j) return '<div class="sub">'+label+': never run</div>';
+          if(j.ok) return '<div><span style="color:var(--ok)">✓</span> '+label+' <span class="sub" title="'+msg+'">'+age(j.ended_at)+' ago</span>'
+            +(/warning:/.test(j.message||"")?' <span class="badge b-warn" title="'+msg+'">warning</span>':'')+'</div>';
+          return '<div><span style="color:var(--bad)">✗ '+label+(fails>1?' ×'+fails:'')+'</span><div class="sub" title="'+msg+'">'+esc((j.message||"").slice(0,60))+'</div></div>';
+        });
+        if(parts.length) runCell=parts.join("");
       }
       return `<tr><td><span class="mono">${esc(c.hostname)}</span>${manageBtn}${seenLine}</td><td>${never?"never":fmt(c.last_snapshot)}</td>
         <td>${age(c.last_snapshot)}</td><td><b>${c.size?hBytes(c.size):"—"}</b></td><td class="sub mono">${esc((c.paths||[]).join(", "))}</td><td>${st2}${anCell}${compliance}</td><td>${runCell}</td></tr>`;
@@ -598,7 +637,7 @@ async function selectClient(host, keepFiles){
   if(!host){ $("#bVersions").innerHTML=""; $("#bHint").textContent="pick a client to see its backup versions"; const dO0=$("#diffOut"); if(dO0) dO0.innerHTML=""; return; }
   $("#bHint").textContent="";
   let all;
-  try { const r=await fetch("/api/snapshots"); all=await r.json(); if(!r.ok) throw 0; }
+  try { const r=await fetch("/api/snapshots?host="+encodeURIComponent(host)); all=await r.json(); if(!r.ok) throw 0; }
   catch(e){ return; } // transient (e.g. repo busy): keep the current list, don't blank
   if(!Array.isArray(all)) return;
   bSnaps=all.filter(s=>s.hostname===host && !pendingDel.has(s.short_id)).sort((a,b)=>new Date(b.time)-new Date(a.time));
@@ -616,6 +655,7 @@ async function waitIdleThenReload(keepFiles){
 function renderVersions(){
   const dO=$("#diffOut"); if(dO) dO.innerHTML="";
   if(!bSnaps.length){ $("#bVersions").innerHTML='<div class="sub">no versions for this client</div>'; return; }
+  const isSrv=((lastStatus.clients||{})[bClientHost]||{}).kind==="server";
   $("#bVersions").innerHTML='<div class="sub" style="margin-bottom:6px">'+bSnaps.length+' version(s):</div>'+bSnaps.map((s,i)=>{
     const sel = s.short_id===bSnap ? 'style="background:var(--sunken)"' : '';
     const sz = s.summary ? hBytes(s.summary.total_bytes_processed) : "—";
@@ -629,7 +669,7 @@ function renderVersions(){
     return `<div class="vrow" ${sel}>
       <span class="nm"><span class="mono">${esc(s.short_id)}</span> · ${fmt(s.time)} · <b>${sz}</b>${added} <span class="sub">${esc((s.paths||[]).join(", "))}</span>${keep}</span>
       <button class="mini act" data-id="${esc(s.short_id)}" onclick="browseVersion(this.dataset.id)">Browse</button>
-      <button class="mini" data-id="${esc(s.short_id)}" onclick="startRestore(this.dataset.id)">Restore…</button>
+      ${isSrv?'':`<button class="mini" data-id="${esc(s.short_id)}" onclick="startRestore(this.dataset.id)">Restore…</button>`}
       ${diffBtn}
       <button class="mini danger" data-id="${esc(s.short_id)}" onclick="deleteVersion(this.dataset.id)">Delete version</button>
     </div>`;
@@ -639,7 +679,7 @@ async function showDiff(id, parent){
   const el=$("#diffOut"); if(!el) return;
   el.innerHTML="diffing…";
   try{
-    const d=await (await fetch("/api/diff?a="+encodeURIComponent(parent)+"&b="+encodeURIComponent(id))).json();
+    const d=await (await fetch("/api/diff?a="+encodeURIComponent(parent)+"&b="+encodeURIComponent(id)+"&host="+encodeURIComponent(bClientHost))).json();
     if(d.error){ el.innerHTML="error: "+esc(d.error); return; }
     const rows=(d.changes||[]).slice(0,200).map(c=>'<div class="mono">'+esc(c.modifier)+" "+esc(c.path)+"</div>").join("");
     const total = (d.added||0)+(d.removed||0)+(d.changed||0);
@@ -699,7 +739,7 @@ async function backupNowManage(){
 }
 // Hand a pinned/held snapshot back to normal retention.
 async function untag(id, tag){
-  const r=await fetch("/api/untag",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id,tag})});
+  const r=await fetch("/api/untag",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id,tag,host:bClientHost})});
   const j=await r.json();
   if(!r.ok){ toast("error: "+(j.error||r.status)); return; }
   await selectClient(bClientHost, true);
@@ -761,7 +801,7 @@ async function startRestore(id){
 }
 async function browseDir(dir){
   bDir=dir;
-  const r=await fetch("/api/ls?id="+encodeURIComponent(bSnap)+"&path="+encodeURIComponent(dir));
+  const r=await fetch("/api/ls?id="+encodeURIComponent(bSnap)+"&path="+encodeURIComponent(dir)+"&host="+encodeURIComponent(bClientHost));
   const entries=await r.json();
   if(!r.ok){ $("#bFiles").innerHTML='<div class="sub">'+esc(entries.error||"error")+'</div>'; return; }
   bEntries = Array.isArray(entries) ? entries : [];
@@ -774,7 +814,7 @@ function renderFiles(){
       return `<div class="frow"><span class="nm" style="cursor:pointer" data-dir="${esc(e.path)}" onclick="browseDir(this.dataset.dir)">📁 ${esc(e.name)}</span></div>`;
     }
     return `<div class="frow"><span class="nm">📄 ${esc(e.name)} <span class="sub">${hBytes(e.size)}</span></span>
-      <a class="mini act" href="/api/download?id=${encodeURIComponent(bSnap)}&path=${encodeURIComponent(e.path)}">⬇ download</a>
+      <a class="mini act" href="/api/download?id=${encodeURIComponent(bSnap)}&path=${encodeURIComponent(e.path)}&host=${encodeURIComponent(bClientHost)}">⬇ download</a>
       <button class="mini danger" data-path="${esc(e.path)}" data-name="${esc(e.name)}" onclick="openDel(this.dataset.path,this.dataset.name)">🗑 delete</button></div>`;
   }).join("");
   $("#bFiles").innerHTML=`<div class="bar" style="margin-bottom:8px">${up}<span class="crumb">${esc(bDir)}</span><span class="sub mono">${esc(bSnap)}</span></div>`+
@@ -783,13 +823,16 @@ function renderFiles(){
 function parentDir(d){ const i=d.replace(/\/+$/,"").lastIndexOf("/"); return i<=0?"/":d.slice(0,i); }
 
 function deleteVersion(id){
-  if(!confirm("Delete the ENTIRE version "+id+" (this snapshot) from this server and every offsite storage?\nOther versions are unaffected.")) return;
+  const isSrv=((lastStatus.clients||{})[bClientHost]||{}).kind==="server";
+  if(!confirm(isSrv
+    ? "Delete the ENTIRE version "+id+" of this folder set from the offsite storage it is shown from?\nOther versions, and its backups on other storages, are unaffected."
+    : "Delete the ENTIRE version "+id+" (this snapshot) from this server and every offsite storage?\nOther versions are unaffected.")) return;
   // Optimistic: drop the row now and mark it pending so no reload can bring it
   // back; reconcile once the server confirms it's gone.
   pendingDel.add(id);
   bSnaps=bSnaps.filter(s=>s.short_id!==id); renderVersions();
   if(bSnap===id){ bSnap=""; bEntries=[]; $("#bFiles").innerHTML=""; }
-  fetch("/api/delete-version",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id})})
+  fetch("/api/delete-version",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id,host:bClientHost})})
     .then(r=>{ if(!r.ok) throw 0; toast("deleting version "+id+"… (reclaiming space in the background)"); reconcileDeleted(id); })
     .catch(()=>{ pendingDel.delete(id); toast("delete failed — restoring list"); selectClient(bClientHost); });
 }
@@ -798,7 +841,7 @@ function deleteVersion(id){
 async function reconcileDeleted(id){
   for(let i=0;i<45;i++){
     await new Promise(r=>setTimeout(r,1000));
-    let all; try{ const r=await fetch("/api/snapshots"); all=await r.json(); if(!r.ok||!Array.isArray(all)) continue; }catch(e){ continue; }
+    let all; try{ const r=await fetch("/api/snapshots?host="+encodeURIComponent(bClientHost)); all=await r.json(); if(!r.ok||!Array.isArray(all)) continue; }catch(e){ continue; }
     if(!all.some(s=>s.short_id===id)){ break; } // confirmed gone
   }
   pendingDel.delete(id);
@@ -906,6 +949,7 @@ async function loadConfig(){
     $("#cfgSmtpUser").value=sm.username||""; $("#cfgSmtpFrom").value=sm.from||""; $("#cfgSmtpTo").value=sm.to||"";
     $("#cfgSmtpPass").value=""; $("#cfgSmtpPwHint").textContent=sm.password_set?"(set)":"(not set)";
     renderOffsite(c.offsite);
+    sfRoot=c.source_root||""; sfStorages=c.offsite||[]; renderFolders(c.server_folders||[]);
     $("#cfgHotRepo").textContent=c.hot_repo||"—";
     $("#cfgSecrets").textContent="hot repo password: "+(c.hot_password_set?"✓ set":"✗ not set");
     const kb=$("#kitBanner"); if(kb) kb.style.display = c.recovery_kit_ack ? "none" : "block";
@@ -960,7 +1004,8 @@ async function saveConfig(){
       return {files:(parseInt($("#cfgAnFiles").value,10)||0),percent,hosts}; })(),
     smtp:{host:$("#cfgSmtpHost").value.trim(),port:$("#cfgSmtpPort").value.trim(),username:$("#cfgSmtpUser").value.trim(),
       from:$("#cfgSmtpFrom").value.trim(),to:$("#cfgSmtpTo").value.trim(),password:$("#cfgSmtpPass").value},
-    offsite: collectOffsite()
+    offsite: collectOffsite(),
+    server_folders: collectFolders()
   };
   $("#cfgMsg").textContent="saving…";
   const r=await fetch("/api/config",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
@@ -989,6 +1034,164 @@ async function previewRetention(){
     };
     $("#retMsg").innerHTML=(j.offsite||[]).map(o=>o.error?"<b>Offsite "+esc(o.label)+":</b> error: "+esc(o.error)+"<br>":part("Offsite "+esc(o.label),o.count,o.snapshots)).join("")+part("Hot repo",j.hot_count,j.hot_snapshots);
   }catch(e){ $("#retMsg").textContent="preview failed"; }
+}
+// ---- "This server's folders" (Settings). Folder names and paths come from
+// the server's filesystem: they are written with textContent or esc(), kept in
+// dataset through the DOM, and never put into an inline handler. Every event
+// inside #sfList is handled by the two delegated listeners below.
+let sfRoot="", sfStorages=[];
+function sfCardHTML(f){
+  f=f||{};
+  const isNew=!f.name;
+  const stores=sfStorages.length ? sfStorages.map(o=>'<label style="display:block"><input type="checkbox" data-id="'+esc(o.id)+'"'+((f.storages||[]).includes(o.id)?' checked':'')+'> '+esc(o.label)+'</label>').join("")
+    : '<div class="sub">No offsite storage is configured yet. Add one above and save.</div>';
+  return '<div class="card sfcard" data-name="'+esc(f.name||"")+'" style="margin-bottom:12px">'
+    +'<div class="setgrid">'
+    +'<div><label class="sub">Name'+(isNew?' (a-z, 0-9 and -; cannot be changed later)':'')+'</label><input class="sf-name" type="text" value="'+esc(f.name||"")+'"'+(isNew?'':' disabled')+' placeholder="e.g. truenas"></div>'
+    +'<div><label class="sub">Back up at (HH:MM; blank = only manually)</label><input class="sf-sched" type="text" value="'+esc(f.schedule||"")+'" placeholder="06:00"></div>'
+    +'</div>'
+    +'<div class="sub" style="margin-top:10px">Selected folders</div><div class="sf-paths"></div>'
+    +'<div class="sub" style="margin-top:10px">Choose folders (tick to select; a selected folder includes everything below it)</div>'
+    +'<div class="sf-tree" style="max-height:260px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:6px"></div>'
+    +'<div style="margin-top:10px"><label class="sub">Excludes (one restic pattern per line)</label><textarea class="sf-ex" rows="2" style="width:100%;font-family:ui-monospace,monospace">'+esc((f.excludes||[]).join("\n"))+'</textarea></div>'
+    +'<div class="sub" style="margin-top:10px">Offsite storages for this set (none ticked = the set is off)</div><div class="sf-stores">'+stores+'</div>'
+    +'<div class="bar" style="margin-top:10px">'
+    +'<button class="secondary" data-act="run"'+(isNew?' disabled title="Save settings first"':'')+'>Back up now</button>'
+    +'<button class="mini danger" data-act="remove">Remove</button>'
+    +'</div></div>';
+}
+function renderFolders(list){
+  $("#sfNoRoot").hidden=!!sfRoot; $("#sfAdd").disabled=!sfRoot;
+  const box=$("#sfList");
+  box.innerHTML=list.map(sfCardHTML).join("");
+  [...box.querySelectorAll(".sfcard")].forEach((card,i)=>sfInit(card,list[i]));
+}
+function sfInit(card,f){
+  card._paths=((f&&f.paths)||[]).slice();
+  sfRenderPaths(card);
+  const tree=card.querySelector(".sf-tree");
+  if(sfRoot) sfLoadDir(tree,sfRoot,card); else tree.textContent="no source root is configured";
+}
+// The selected paths, each with a remove button. Built with the DOM API.
+function sfRenderPaths(card){
+  const box=card.querySelector(".sf-paths"); box.textContent="";
+  if(!card._paths.length){ box.className="sf-paths sub"; box.textContent="none yet: tick folders below"; return; }
+  box.className="sf-paths";
+  card._paths.forEach(p=>{
+    const row=document.createElement("div");
+    const name=document.createElement("span"); name.className="mono"; name.textContent=p;
+    const rm=document.createElement("button"); rm.className="mini"; rm.style.marginLeft="8px";
+    rm.dataset.act="unpick"; rm.dataset.path=p; rm.textContent="remove";
+    row.append(name,rm); box.appendChild(row);
+  });
+}
+// One tree row: an expand button, a tick box and the folder's name.
+function sfNode(d){
+  const node=document.createElement("div"); node.className="sf-node"; node.dataset.path=d.path;
+  node.innerHTML='<div><button class="mini" data-act="open" title="Show sub-folders">▸</button> <label><input type="checkbox" data-act="pick"> <span class="mono sf-label"></span></label></div><div class="sf-kids" style="margin-left:22px" hidden></div>';
+  node.querySelector(".sf-label").textContent=d.name;
+  return node;
+}
+async function sfLoadDir(box,dir,card){
+  box.textContent="loading…";
+  try{
+    const r=await fetch("/api/server/browse?dir="+encodeURIComponent(dir));
+    const j=await r.json();
+    if(!r.ok){ box.textContent=j.error||"error"; return; }
+    box.textContent="";
+    if(!(j.dirs||[]).length){ box.textContent="no sub-folders"; return; }
+    j.dirs.forEach(d=>box.appendChild(sfNode(d)));
+    sfSync(card);
+  }catch(e){ box.textContent="could not list folders"; }
+}
+function sfToggle(node,card){
+  const kids=node.querySelector(".sf-kids"), btn=node.querySelector('[data-act=open]');
+  kids.hidden=!kids.hidden; btn.textContent=kids.hidden?"▸":"▾";
+  if(!kids.hidden && !kids.dataset.loaded){ kids.dataset.loaded="1"; sfLoadDir(kids,node.dataset.path,card); }
+}
+// Tick boxes follow the selection; whatever lies below a selected folder is
+// ticked, greyed out and locked.
+const sfBelow=(p,parent)=>p!==parent && p.startsWith(parent.replace(/\/+$/,"")+"/");
+function sfSync(card){
+  const sel=card._paths||[];
+  card.querySelectorAll(".sf-node").forEach(node=>{
+    const p=node.dataset.path, box=node.querySelector('input[data-act=pick]');
+    const covered=sel.some(s=>sfBelow(p,s));
+    box.checked=covered||sel.includes(p); box.disabled=covered;
+    node.firstElementChild.style.opacity=covered?".5":"";
+  });
+}
+async function sfRun(card){
+  const name=card.dataset.name;
+  $("#sfMsg").textContent="saving settings…";
+  if(!(await saveConfig())){ $("#sfMsg").textContent="not started: the settings could not be saved (see below)"; return; }
+  try{
+    const r=await fetch("/api/actions/server-backup?name="+encodeURIComponent(name),{method:"POST"});
+    const j=await r.json();
+    $("#sfMsg").textContent=r.ok?(name+": backup started; progress is under Actions on the Overview tab"):("error: "+(j.error||r.status));
+    if(r.ok) lastTrigger={job:"server-backup:"+name, at:Date.now()};
+  }catch(e){ $("#sfMsg").textContent="could not start the backup"; }
+}
+async function sfRemove(card){
+  const name=card.dataset.name;
+  if(!confirm('Remove the folder set "'+(name||"new")+'" from hoard? Its backups at the storage are not deleted.')) return;
+  card.remove();
+  if(name && !(await saveConfig())) loadConfig();
+}
+// The cards as the API's server_folders list. A new card left empty is dropped.
+function collectFolders(){
+  return [...document.querySelectorAll("#sfList .sfcard")].map(card=>({
+    name:card.dataset.name||card.querySelector(".sf-name").value.trim(),
+    paths:card._paths||[],
+    excludes:card.querySelector(".sf-ex").value.split("\n").map(x=>x.trim()).filter(Boolean),
+    schedule:card.querySelector(".sf-sched").value.trim(),
+    storages:[...card.querySelectorAll(".sf-stores input:checked")].map(x=>x.dataset.id)
+  })).filter(f=>f.name||f.paths.length);
+}
+$("#sfAdd").onclick=()=>{
+  $("#sfList").insertAdjacentHTML("beforeend",sfCardHTML());
+  const card=$("#sfList").lastElementChild; sfInit(card); card.querySelector(".sf-name").focus();
+};
+$("#sfList").addEventListener("click",e=>{
+  const b=e.target.closest("[data-act]"); if(!b) return;
+  const card=b.closest(".sfcard"), act=b.dataset.act;
+  if(act==="open") sfToggle(b.closest(".sf-node"),card);
+  else if(act==="unpick"){ card._paths=card._paths.filter(p=>p!==b.dataset.path); sfRenderPaths(card); sfSync(card); }
+  else if(act==="run") sfRun(card);
+  else if(act==="remove") sfRemove(card);
+});
+$("#sfList").addEventListener("change",e=>{
+  if(e.target.dataset.act!=="pick") return;
+  const card=e.target.closest(".sfcard"), p=e.target.closest(".sf-node").dataset.path;
+  let sel=card._paths.filter(x=>x!==p);
+  if(e.target.checked) sel=sel.filter(x=>!sfBelow(x,p)).concat(p); // the folder now covers what was selected below it
+  card._paths=sel; sfRenderPaths(card); sfSync(card);
+});
+// Manage dialog of a server row: only what is keyed by host elsewhere, i.e.
+// its stale threshold and its retention override.
+let smHost="";
+async function openServerManage(host){
+  smHost=host; $("#smHost").textContent=host; $("#smMsg").textContent="";
+  const c=await (await fetch("/api/config")).json();
+  $("#smStale").value=((c.schedule.stale_after_hosts||{})[host])||"";
+  const ret=(c.retention.hosts||{})[host];
+  $("#smRet").value=ret?JSON.stringify(ret):"";
+  $("#srvManageCard").hidden=false; $("#srvManageCard").scrollIntoView({block:"center"});
+}
+async function saveServerManage(){
+  const text=$("#smRet").value.trim();
+  let ret=null;
+  try{ if(text) ret=JSON.parse(text); }catch(e){ $("#smMsg").textContent="error: the retention override is not valid JSON"; return; }
+  const c=await (await fetch("/api/config")).json();
+  const staleHosts={...(c.schedule.stale_after_hosts||{})}, retHosts={...(c.retention.hosts||{})};
+  const stale=$("#smStale").value.trim();
+  if(stale) staleHosts[smHost]=stale; else delete staleHosts[smHost];
+  if(ret) retHosts[smHost]=ret; else delete retHosts[smHost];
+  const r=await fetch("/api/config",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({schedule:{...c.schedule,stale_after_hosts:staleHosts},retention:{...c.retention,hosts:retHosts}})});
+  const j=await r.json();
+  $("#smMsg").textContent=r.ok?"saved ✓":"error: "+(j.error||r.status);
+  if(r.ok) loadConfig();
 }
 // ---- offsite storage cards (Settings). A card without data-id is new: the
 // server gives it an id on the first save. Blank password/secret keep the
@@ -1062,7 +1265,7 @@ async function initOffsite(btn){
   $("#cfgMsg").textContent="initializing "+label+"…";
   try{
     const j=await (await fetch("/api/config/init-offsite?id="+encodeURIComponent(id),{method:"POST"})).json();
-    $("#cfgMsg").textContent=j.ok?(label+": repository ready ✓ (initialized or already existed)"):(label+": init error: "+(j.error||"failed"));
+    $("#cfgMsg").textContent=j.ok?(label+(j.already?": already initialised ✓ (the existing repository is used as it is)":": repository initialised ✓")):(label+": init error: "+(j.error||"failed"));
   }catch(e){ $("#cfgMsg").textContent="init failed"; }
 }
 async function testEmail(){
