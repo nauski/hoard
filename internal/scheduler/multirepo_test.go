@@ -42,7 +42,7 @@ func TestPerClientRepos(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, r := range []*restic.Client{vm, laptop} {
-		if err := r.InitLike(ctx, &c.Hot); err != nil {
+		if _, err := r.InitLike(ctx, &c.Hot); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -133,7 +133,7 @@ func TestRequiredPathCompliance(t *testing.T) {
 	}
 	cfg := config.NewStore(c, "")
 	vm := restic.New("restic", c.ClientRepo("vm"))
-	if err := vm.InitLike(ctx, nil); err != nil {
+	if _, err := vm.InitLike(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
 	st, _ := state.Load("")

@@ -156,7 +156,7 @@ func (s *Server) enrollClient(ctx context.Context, host string) (config.Client, 
 	}
 	ictx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	if err := restic.New(s.resticBin, cfg.ClientRepo(host)).InitLike(ictx, like); err != nil {
+	if _, err := restic.New(s.resticBin, cfg.ClientRepo(host)).InitLike(ictx, like); err != nil {
 		return config.Client{}, err
 	}
 	if err := cfg.WriteHtpasswd(); err != nil {

@@ -1,16 +1,19 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/nauski/hoard/internal/config"
+	"github.com/nauski/hoard/internal/restic"
 	"github.com/nauski/hoard/internal/scheduler"
 	"github.com/nauski/hoard/internal/state"
 )
@@ -421,5 +424,35 @@ func TestStatusMapsLegacyJobsToFirstStorage(t *testing.T) {
 	}
 	if got.Jobs["mirror"].Message != "old mirror" {
 		t.Error("history key must stay")
+	}
+}
+
+// Adding a storage whose repository already exists: Initialize reports that
+// it is already initialised and Test passes.
+func TestInitOffsiteReportsExistingRepo(t *testing.T) {
+	if _, err := exec.LookPath("restic"); err != nil {
+		t.Skip("restic not on PATH")
+	}
+	ctx := context.Background()
+	hot := config.Repo{Repository: t.TempDir(), Password: "hot"}
+	box := config.Repo{Repository: t.TempDir(), Password: "box"}
+	for _, r := range []config.Repo{hot, box} {
+		if err := restic.New("restic", r).EnsureInit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv, _, _ := offsiteServer(t, &config.Config{Hot: hot, Offsite: []config.Offsite{{ID: "box", Label: "Box", Repo: box}}})
+
+	var got struct {
+		OK      bool `json:"ok"`
+		Already bool `json:"already"`
+	}
+	w := post(t, srv.handleInitOffsite, "/api/config/init-offsite?id=box", "")
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || !got.OK || !got.Already {
+		t.Fatalf("init = %s (err %v), want ok and already", w.Body, err)
+	}
+	w = post(t, srv.handleTestOffsite, "/api/config/test-offsite?id=box", "")
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || !got.OK {
+		t.Fatalf("test = %s (err %v), want ok", w.Body, err)
 	}
 }

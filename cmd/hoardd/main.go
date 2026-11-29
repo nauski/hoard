@@ -64,7 +64,7 @@ func main() {
 			os.Exit(1)
 		}
 		for _, o := range cfg.Offsite {
-			if err := restic.New(*resticBin, o.Repo).InitLike(ctx, &cfg.Hot); err != nil {
+			if _, err := restic.New(*resticBin, o.Repo).InitLike(ctx, &cfg.Hot); err != nil {
 				log.Error("init offsite repo", "storage", o.Label, "err", err)
 				os.Exit(1)
 			}

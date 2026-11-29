@@ -221,3 +221,44 @@ func TestMirrorHostListErrorCopiesNothing(t *testing.T) {
 		t.Fatalf("mirror@a = %+v, mirror@b = %+v", last["mirror@a"], last["mirror@b"])
 	}
 }
+
+// A storage that receives no client (nothing to mirror) but holds a folder
+// set still gets its retention pass, and the set is grouped by host there.
+func TestRetentionRunsForFolderOnlyStorage(t *testing.T) {
+	t.Setenv("TWIN", "1")
+	s, lines := fakeRestic(t, "a", "b")
+	s.cfg.Update(func(c *config.Config) {
+		c.Routing = map[string][]string{"h1": {"a"}, "h2": {"a"}} // no client goes to b
+		c.Retention = config.Retention{Last: 1}
+		c.ServerFolders = []config.ServerFolders{{Name: "h1", Storages: []string{"b"}}}
+	})
+	s.Mirror(context.Background())
+
+	last := s.store.Snapshot().LastByJob
+	if m := last["mirror@b"]; !m.OK || !strings.Contains(m.Message, "nothing to mirror") {
+		t.Fatalf("mirror@b = %+v", m)
+	}
+	if p, ok := last["prune@b"]; !ok || !p.OK {
+		t.Fatalf("prune@b = %+v, recorded %v: retention did not run on the folder-only storage", p, ok)
+	}
+	if !slices.ContainsFunc(lines(), func(l string) bool {
+		return strings.HasPrefix(l, "/b ") && strings.Contains(l, " forget --host h1 --group-by host --keep-tag")
+	}) {
+		t.Errorf("no forget grouped by host on /b:\n%s", strings.Join(lines(), "\n"))
+	}
+}
+
+// Unchanged: a storage with nothing to mirror and no folder set is left alone.
+func TestNoRetentionOnUnusedStorage(t *testing.T) {
+	s, lines := fakeRestic(t, "a", "b")
+	s.cfg.Update(func(c *config.Config) { c.Routing = map[string][]string{"h1": {"a"}, "h2": {"a"}} })
+	s.Mirror(context.Background())
+	if _, ok := s.store.Snapshot().LastByJob["prune@b"]; ok {
+		t.Fatal("prune ran on a storage nothing is stored on")
+	}
+	for _, l := range lines() {
+		if strings.HasPrefix(l, "/b ") && strings.Contains(l, " prune") {
+			t.Fatalf("prune against /b: %s", l)
+		}
+	}
+}

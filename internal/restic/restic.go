@@ -29,11 +29,12 @@ import (
 
 // Client runs restic commands against a single repository.
 type Client struct {
-	bin        string
-	repo       config.Repo
-	retryLock  string
-	backupArgs []string // extra `restic backup` flags
-	wrap       []string // command prefix for backups, e.g. nice -n 19
+	bin         string
+	repo        config.Repo
+	retryLock   string
+	backupArgs  []string // extra `restic backup` flags
+	wrap        []string // command prefix for backups, e.g. nice -n 19
+	groupByHost []string // hosts whose forget groups by host only
 }
 
 // WithBackupArgs adds extra flags to every `restic backup` this client runs
@@ -57,6 +58,15 @@ func (c *Client) WithWrapper(prefix []string) *Client {
 // 0.16+; older binaries reject the flag, so only set it after checking Version.
 func (c *Client) WithRetryLock(d string) *Client {
 	c.retryLock = d
+	return c
+}
+
+// WithGroupByHost names the hosts whose retention groups snapshots by host
+// only. Those are the server's folder sets: their path list may change, and
+// with the default host,paths grouping a changed list would start a new group
+// while the old one never expired.
+func (c *Client) WithGroupByHost(hosts []string) *Client {
+	c.groupByHost = hosts
 	return c
 }
 
@@ -557,13 +567,17 @@ func (c *Client) Hostnames(ctx context.Context) ([]string, error) {
 
 // forgetArgs is the per-host forget invocation; nil when the host's policy
 // keeps nothing explicitly (restic refuses a forget with no policy, and we
-// never want "no policy" to mean "delete").
-func forgetArgs(r config.Retention, host string) []string {
+// never want "no policy" to mean "delete"). byHost groups by host only.
+func forgetArgs(r config.Retention, host string, byHost bool) []string {
 	keep := retentionArgs(r.For(host))
 	if len(keep) == 0 {
 		return nil
 	}
-	args := []string{"forget", "--host", host, "--group-by", "host,paths", "--keep-tag", TagHold, "--keep-tag", TagPin}
+	group := "host,paths"
+	if byHost {
+		group = "host"
+	}
+	args := []string{"forget", "--host", host, "--group-by", group, "--keep-tag", TagHold, "--keep-tag", TagPin}
 	return append(args, keep...)
 }
 
@@ -608,7 +622,7 @@ func (c *Client) ForgetPrune(ctx context.Context, r config.Retention, hooks Stre
 		return err
 	}
 	for _, h := range hosts {
-		if args := forgetArgs(r, h); args != nil {
+		if args := forgetArgs(r, h, slices.Contains(c.groupByHost, h)); args != nil {
 			if err := stream(args); err != nil {
 				return out.String(), err
 			}
@@ -627,7 +641,7 @@ func (c *Client) ForgetDryRun(ctx context.Context, r config.Retention) ([]Snapsh
 	}
 	var rm []Snapshot
 	for _, h := range hosts {
-		args := forgetArgs(r, h)
+		args := forgetArgs(r, h, slices.Contains(c.groupByHost, h))
 		if args == nil {
 			continue
 		}
@@ -855,10 +869,12 @@ func (c *Client) EnsureInit(ctx context.Context) error {
 // InitLike initializes the repo if it does not exist yet, copying the chunker
 // parameters of `like` when given, so identical files in both repositories
 // produce identical blobs and still deduplicate when both are copied into one
-// offsite repo.
-func (c *Client) InitLike(ctx context.Context, like *config.Repo) error {
+// offsite repo. An existing repository is never touched: created is false and
+// it keeps its own parameters (mirroring into it still works, it only
+// deduplicates less).
+func (c *Client) InitLike(ctx context.Context, like *config.Repo) (created bool, err error) {
 	if _, err := c.run(ctx, "cat", "config"); err == nil {
-		return nil
+		return false, nil
 	}
 	args := []string{"init"}
 	if like != nil {
@@ -870,9 +886,9 @@ func (c *Client) InitLike(ctx context.Context, like *config.Repo) error {
 		cmd.Env = append(cmd.Env, "RESTIC_FROM_PASSWORD="+like.Password)
 	}
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("restic init: %w: %s", err, strings.TrimSpace(string(out)))
+		return false, fmt.Errorf("restic init: %w: %s", err, strings.TrimSpace(string(out)))
 	}
-	return nil
+	return true, nil
 }
 
 // StreamHooks are optional callbacks fired while a long-running command

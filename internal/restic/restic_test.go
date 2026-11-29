@@ -478,3 +478,109 @@ func TestPerHostRetentionAndCopyFilter(t *testing.T) {
 		t.Fatalf("empty policy deleted snapshots: %v", got)
 	}
 }
+
+// A folder set's path list may change. With host,paths grouping that starts a
+// new group and the old one never expires; grouped by host only it does.
+func TestForgetGroupsFolderSetsByHost(t *testing.T) {
+	if _, err := exec.LookPath("restic"); err != nil {
+		t.Skip("restic not on PATH")
+	}
+	ctx := context.Background()
+	repo := config.Repo{Repository: t.TempDir(), Password: "test"}
+	cl := New("restic", repo)
+	if err := cl.EnsureInit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	a, b := t.TempDir(), t.TempDir()
+	for _, d := range []string{a, b} {
+		if err := os.WriteFile(filepath.Join(d, "f.txt"), []byte(d), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, h := range []string{"set", "pc"} {
+		if _, _, err := cl.Backup(ctx, []string{a}, nil, h, nil, BackupHooks{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := cl.Backup(ctx, []string{a, b}, nil, h, nil, BackupHooks{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	policy := config.Retention{Last: 1}
+
+	rm, err := New("restic", repo).ForgetDryRun(ctx, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rm) != 0 {
+		t.Fatalf("host,paths grouping would forget %d, want 0 (each path list is its own group)", len(rm))
+	}
+
+	grouped := New("restic", repo).WithGroupByHost([]string{"set"})
+	rm, err = grouped.ForgetDryRun(ctx, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rm) != 1 || rm[0].Hostname != "set" {
+		t.Fatalf("dry run = %+v, want exactly the older snapshot of set", rm)
+	}
+	if _, err := grouped.ForgetPrune(ctx, policy, StreamHooks{}); err != nil {
+		t.Fatal(err)
+	}
+	snaps, err := cl.Snapshots(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := map[string]int{}
+	for _, s := range snaps {
+		n[s.Hostname]++
+	}
+	if n["set"] != 1 || n["pc"] != 2 {
+		t.Fatalf("after retention = %v, want set:1 pc:2", n)
+	}
+}
+
+// An existing repository is adopted as it is: InitLike reports that it was
+// already there, leaves its snapshots alone, and a copy into it still works
+// although its chunker parameters differ from the hot repository's.
+func TestInitLikeAdoptsExistingRepo(t *testing.T) {
+	if _, err := exec.LookPath("restic"); err != nil {
+		t.Skip("restic not on PATH")
+	}
+	ctx := context.Background()
+	hotRepo := config.Repo{Repository: t.TempDir(), Password: "hot"}
+	hot := New("restic", hotRepo)
+	if err := hot.EnsureInit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "f.txt"), []byte("data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := hot.Backup(ctx, []string{src}, nil, "desk", nil, BackupHooks{}); err != nil {
+		t.Fatal(err)
+	}
+	adopted := New("restic", config.Repo{Repository: t.TempDir(), Password: "box"})
+	if err := adopted.EnsureInit(ctx); err != nil { // made elsewhere, with its own chunker parameters
+		t.Fatal(err)
+	}
+	if _, _, err := adopted.Backup(ctx, []string{src}, nil, "truenas", nil, BackupHooks{}); err != nil {
+		t.Fatal(err)
+	}
+
+	created, err := adopted.InitLike(ctx, &hotRepo)
+	if err != nil || created {
+		t.Fatalf("InitLike on an existing repo = created %v, err %v; want false, nil", created, err)
+	}
+	if _, err := adopted.CopyFrom(ctx, hotRepo, nil, StreamHooks{}); err != nil {
+		t.Fatalf("mirroring into an adopted repository must work: %v", err)
+	}
+	snaps, err := adopted.Snapshots(ctx)
+	if err != nil || len(snaps) != 2 {
+		t.Fatalf("snapshots = %d, %v; want the adopted one plus the copy", len(snaps), err)
+	}
+
+	fresh := New("restic", config.Repo{Repository: filepath.Join(t.TempDir(), "new"), Password: "x"})
+	if created, err := fresh.InitLike(ctx, &hotRepo); err != nil || !created {
+		t.Fatalf("InitLike on an empty folder = created %v, err %v; want true, nil", created, err)
+	}
+}

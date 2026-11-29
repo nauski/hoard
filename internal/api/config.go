@@ -349,9 +349,11 @@ func (s *Server) handleInitOffsite(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
 	hotShared := s.sched.Hot().RepoConfig(hot.Shared)
-	if err := cl.InitLike(ctx, &hotShared); err != nil {
+	created, err := cl.InitLike(ctx, &hotShared)
+	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	// already: the repository existed and was adopted as it is.
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "already": !created})
 }

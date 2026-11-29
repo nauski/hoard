@@ -159,7 +159,8 @@ const lockWait = "10m"
 // on the next operation without a restart. restic.New just captures strings,
 // so this is cheap.
 func (s *Scheduler) offsiteC(o config.Offsite) *restic.Client {
-	return restic.New(s.resticBin, o.Repo).WithRetryLock(lockWait)
+	return restic.New(s.resticBin, o.Repo).WithRetryLock(lockWait).
+		WithGroupByHost(s.cfg.Load().ServerFolderNames())
 }
 
 // offsiteFor lists the storage ids host is mirrored to: the config routing
@@ -323,7 +324,11 @@ func (s *Scheduler) mirrorTo(jctx, ctx context.Context, keys []string, o config.
 		res.OK = true
 		res.Message = "nothing to mirror to " + o.Label
 		s.store.RecordJob(res)
-		return true
+		// A storage that holds only server folder sets still needs retention.
+		if len(s.cfg.Load().ServerFoldersOn(o.ID)) == 0 {
+			return true
+		}
+		return s.pruneOffsite(jctx, o)
 	}
 	res.OK = true
 	res.Message = "copied to " + o.Label
@@ -332,12 +337,16 @@ func (s *Scheduler) mirrorTo(jctx, ctx context.Context, keys []string, o config.
 	}
 	s.store.RecordJob(res)
 	s.log.Info("mirror ok", "storage", o.Label)
+	return s.pruneOffsite(jctx, o)
+}
 
-	// Retention runs on the offsite repo right after a successful copy.
-	if err := s.offsiteC(o).Unlock(jctx); err != nil {
+// pruneOffsite clears stale locks on o and applies retention there. It
+// reports false only when the user cancelled.
+func (s *Scheduler) pruneOffsite(ctx context.Context, o config.Offsite) bool {
+	if err := s.offsiteC(o).Unlock(ctx); err != nil {
 		s.log.Warn("unlock offsite repo", "storage", o.Label, "err", err)
 	}
-	return s.prune(jctx, s.offsiteC(o), "prune", o, o.Label)
+	return s.prune(ctx, s.offsiteC(o), "prune", o, o.Label)
 }
 
 // prune applies retention to one repo as job (history name) and reports

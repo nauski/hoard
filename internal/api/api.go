@@ -59,7 +59,8 @@ const lockWait = "10m"
 // hot is the hot storage: the shared repo plus per-client repos.
 func (s *Server) hot() *hot.Set { return s.sched.Hot() }
 func (s *Server) offsiteClient(o config.Offsite) *restic.Client {
-	return restic.New(s.resticBin, o.Repo).WithRetryLock(lockWait)
+	return restic.New(s.resticBin, o.Repo).WithRetryLock(lockWait).
+		WithGroupByHost(s.cfg.Load().ServerFolderNames())
 }
 
 // offsite looks up a storage by id in the current config.
