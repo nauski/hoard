@@ -4,6 +4,8 @@
 // hour and last night's numbers. Follows Main.dc.html.
 (function () {
   route("/", renderOverview);
+  const SHOWN = 3; // banners shown before "and <n> more"
+  let allBanners = false; // the choice outlives the periodic repaint and a visit to another page
 
   async function renderOverview(v) {
     setHTML(v.el, html`
@@ -36,11 +38,13 @@
       }
       const st = S.status;
       const probs = r.kind === "ok" ? r.probs : Health.problems(st, cfg, S.statusOK || Date.now());
-      setHTMLIfChanged($("#ovBanners"), html`${probs.map(bannerHTML)}`);
+      const more = probs.length - SHOWN;
+      setHTMLIfChanged($("#ovBanners"), html`${(more > 0 && !allBanners ? probs.slice(0, SHOWN) : probs).map(bannerHTML)}${more > 0 ? html`<button type="button" class="linkbtn" data-act="banners" aria-expanded="${allBanners ? "true" : "false"}">${allBanners ? "show fewer" : "and " + more + " more: show all"}</button>` : ""}`);
       setHTMLIfChanged($("#ovHub"), hubHTML(hubModel(st, cfg, S.stats, fc)));
       setHTMLIfChanged($("#ovNight"), nightHTML(Health.night(st, cfg)));
       setHTMLIfChanged($("#ovLast"), lastNightHTML(Health.lastNight(st, hist, Date.now())));
     };
+    v.act("banners", () => { allBanners = !allBanners; paint(); const b = $("#ovBanners button"); if (b) b.focus(); });
     v.on("status", paint);
     v.on("stats", paint);
     v.every(60000, async () => { await load(); paint(); });
