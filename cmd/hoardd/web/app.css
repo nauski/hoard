@@ -209,7 +209,35 @@ a.tile:hover { background: var(--hover); color: var(--fg); }
 .item .meta { font-size: 12px; color: var(--faint); }
 .item.add { color: var(--muted); border: 1px dashed var(--line-strong); margin-top: 10px; }
 .side .hint { padding: 14px 14px 0; }
+.side .cap:not(:first-child) { margin-top: 18px; }
+.side-fold { display: none; }
+.side-fold summary { display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 10px 14px; border-radius: 10px;
+  background: var(--card); color: var(--fg); font-size: 14px; cursor: pointer; list-style: none; }
+.side-fold summary::-webkit-details-marker { display: none; }
+.side-fold .sf-cur { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.side-fold[open] summary { background: var(--hover); }
+.side-fold .side-body { display: flex; flex-direction: column; gap: 4px; padding-top: 8px; }
 .page { flex: 999 1 480px; min-width: 0; display: flex; flex-direction: column; gap: 18px; }
+
+/* settings: a short sentence under each control, the longer explanation folded away */
+.cap.spaced { margin-top: 18px; }
+.field > input, .field > select { align-self: stretch; }
+details.more { border-radius: var(--radius); background: var(--card); padding: 0 20px; }
+details.more summary { cursor: pointer; padding: 12px 0; font-size: 14px; color: var(--muted); }
+details.more summary:hover { color: var(--fg); }
+details.more[open] summary { color: var(--fg); }
+.more-body { display: flex; flex-direction: column; gap: 10px; padding-bottom: 16px; font-size: 13px; color: var(--muted); line-height: 1.55; }
+
+/* restore: version rows keep their buttons in four fixed columns, long paths wrap anywhere */
+.vrow .row .actions { display: grid; grid-template-columns: repeat(4, 118px); gap: 8px; flex: none; }
+.vrow .row .actions > * { width: 100%; white-space: nowrap; padding-left: 6px; padding-right: 6px; }
+.vrow .row .actions > :first-child { grid-column: 1; }
+.vrow .row .actions > [href*="compare="] { grid-column: 2; }
+.vrow .row .actions > [data-act="restore-form"] { grid-column: 3; }
+.vrow .row .actions > [data-act="del-version"] { grid-column: 4; }
+.row .grow, .row .mono, .diff-list .mono { overflow-wrap: anywhere; min-width: 0; }
+.row > .meta { flex: none; }
+.diff-list { max-height: 60vh; overflow: auto; padding: 10px 12px; border-radius: 10px; background: var(--sunken); display: flex; flex-direction: column; gap: 4px; }
 
 /* progress */
 .bar { height: 8px; border-radius: 4px; background: var(--sunken); overflow: hidden; }
@@ -312,7 +340,12 @@ dialog.dialog::backdrop { background: var(--backdrop); }
   .statusbar { padding: 10px 16px; }
   .content { padding: 20px 16px 40px; }
   .title, .page .title { font-size: 24px; }
-  .side { max-width: none; }
+  .side { max-width: none; flex-basis: 100%; }
+  .side-fold { display: block; }
+  .side-wide { display: none; }
+  .vrow .row .actions { grid-template-columns: repeat(2, 1fr); width: 100%; }
+  .vrow .row .actions > * { grid-column: auto !important; }
+  .split { gap: 16px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }

@@ -102,7 +102,9 @@ function emit(name) {
   (bus[name] || []).slice().forEach(f => { try { f(); } catch (e) { console.error(e); } });
 }
 // statusOK: time of the last good poll; statusAlive: the last failure was an HTTP error answer, so the server is up
-const S = { status: null, running: [], statusError: "", statusAlive: false, statusOK: 0, stats: null };
+const S = { status: null, running: [], statusError: "", statusAlive: false, statusOK: 0, stats: null, statsWaiting: true };
+// statsWaiting: true until the first /api/stats attempt has answered or failed (it runs restic and takes seconds);
+// a page shows "measuring…" while it is true and "unknown" afterwards.
 // once(fn) wraps an async fn so a second call while the first has not settled does nothing.
 function once(fn) {
   let busy = false;
@@ -122,7 +124,8 @@ const refreshStatus = once(async () => {
   emit("status");
 });
 const refreshStats = once(async () => {
-  try { S.stats = await getJSON("/api/stats"); emit("stats"); } catch (e) { /* sizes are optional */ }
+  try { S.stats = await getJSON("/api/stats", { timeout: 0 }); } catch (e) { /* sizes are optional */ }
+  if (S.statsWaiting || S.stats) { S.statsWaiting = false; emit("stats"); }
 });
 function getConfig() { return getJSON("/api/config"); }
 function whenStatus() {
@@ -233,8 +236,9 @@ function keepShort(r) {
 }
 function keepSentence(r) {
   const p = keepParts(r).map(([k, n]) => k === "last" ? "the last " + n : n + " " + k);
-  if (r && r.keep_within) p.push("every backup of the last " + r.keep_within);
-  return p.length ? "Keeps " + listWords(p) + " backups." : "Keeps every backup.";
+  const within = r && r.keep_within ? "every backup made up to " + r.keep_within + " before the newest one" : "";
+  if (!p.length) return within ? "Keeps " + within + "." : "Keeps every backup.";
+  return "Keeps " + listWords(p) + " backups" + (within ? ", and " + within : "") + ".";
 }
 
 // ---------- plain words for jobs ----------
@@ -336,7 +340,7 @@ function storageUsage(id, capacityGB, stats, forecast) {
   const used = st ? st.total_size : null;
   const cap = capacityGB > 0 ? capacityGB * 1e9 : 0;
   const fc = ((forecast && forecast.offsite) || []).find(o => o.id === id);
-  const out = { used, pct: null, text: used === null ? "size not measured yet" : fmtBytes(used) + " stored", full: "" };
+  const out = { used, pct: null, text: used === null ? (S.statsWaiting ? "measuring…" : "size not measured yet") : fmtBytes(used) + " stored", full: "" };
   if (used !== null && cap) {
     out.pct = Math.min(100, used / cap * 100);
     out.text = fmtBytes(used) + " of " + fmtBytes(cap);
@@ -358,11 +362,21 @@ function bar(pct, label, cls) {
 }
 // items: [{href, text, state?, meta?, current?}]; add: {href, text} or null
 function sideList(title, items, add, hint) {
-  return html`<aside class="side" aria-label="${title}"><div class="cap">${title}</div>
+  const cur = items.find(i => i.current);
+  return html`<aside class="side" aria-label="${title}">${sideFold(title, cur ? cur.text : "", html`<div class="cap">${title}</div>
     ${items.map(i => html`<a class="item" href="${i.href}"${i.current ? raw(' aria-current="true"') : ""}>${i.state ? dot(i.state) : ""}<span class="grow">${i.text}</span>${i.meta ? html`<span class="meta">${i.meta}</span>` : ""}</a>`)}
     ${add ? html`<a class="item add" href="${add.href}">${add.text}</a>` : ""}
-    ${hint ? html`<p class="hint">${hint}</p>` : ""}</aside>`;
+    ${hint ? html`<p class="hint">${hint}</p>` : ""}`)}</aside>`;
 }
+// sideFold(title, current, inner): the list twice. At desktop width the plain list shows; at phone width a
+// <details> control ("work-vm ▾ · all machines") opens it, so the page content is not pushed down.
+// The open state survives a repaint of the list (the status refreshes it) and is reset on each page change.
+let sideOpen = false;
+function sideFold(title, current, inner) {
+  const all = "all " + title.toLowerCase();
+  return html`<details class="side-fold"${sideOpen ? raw(" open") : ""}><summary>${current ? html`<span class="sf-cur">${current}</span> <span aria-hidden="true">▾</span> · ${all}` : html`<span>All ${title.toLowerCase()}</span> <span aria-hidden="true">▾</span>`}</summary><div class="side-body">${inner}</div></details><div class="side-wide">${inner}</div>`;
+}
+document.addEventListener("toggle", e => { if (e.target.classList && e.target.classList.contains("side-fold")) sideOpen = e.target.open; }, true);
 function say(el, text, kind) {
   if (!el) return;
   el.textContent = text || "";
@@ -434,6 +448,7 @@ function render() {
   const r = parseHash();
   if (!r) return;
   if (view) view.close();
+  sideOpen = false;
   const el = $("#content");
   setHTML(el, html``);
   el._sig = undefined;

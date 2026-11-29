@@ -135,7 +135,7 @@
       return html`<div class="cap">Folders, time and storages</div><div class="form"><div class="fields">
         ${isNew ? html`<label class="field">Name (a–z, 0–9 and -; it cannot be changed later)<input id="fsName" placeholder="e.g. truenas" autocomplete="off"></label>`
           : html`<div class="field">Name (fixed after the first save)<div class="mono">${f.name}</div></div>`}
-        <label class="field">Back up at (empty = only with Back up now)<input id="fsTime" type="time" value="${f.schedule || ""}"></label>
+        <label class="field">Back up at<input id="fsTime" inputmode="numeric" placeholder="HH:MM" autocomplete="off" value="${f.schedule || ""}"><span class="hint">A time of day such as 02:30. Empty = only with Back up now.</span></label>
         <div class="field wide"><span><strong>Folders</strong></span>
         ${root ? html`<label class="field wide">Paste a folder path, or several, one per line. Press Enter to add.<textarea id="fsPaste" rows="3" data-enter="paste" spellcheck="false" placeholder="${root}/…"></textarea></label>
           <div class="actions"><button class="btn pri small" data-act="paste">Add these folders</button></div>
@@ -228,7 +228,7 @@
     }
     function formSet() {
       return { name: isNew ? $("#fsName").value.trim() : saved.name, paths: sel.slice(), excludes: lines($("#fsEx").value),
-        schedule: $("#fsTime").value, storages: $$(".fsStore").filter(x => x.checked).map(x => x.dataset.id) };
+        schedule: $("#fsTime").value.trim(), storages: $$(".fsStore").filter(x => x.checked).map(x => x.dataset.id) };
     }
     const dirty = () => isNew || JSON.stringify(formSet()) !== JSON.stringify({ name: saved.name, paths: saved.paths, excludes: saved.excludes || [], schedule: saved.schedule || "", storages: saved.storages || [] });
     // change(list) returns the new list, or null when nothing is to be posted.
@@ -245,6 +245,7 @@
       if (saving) return false;
       if (!f.name) { say(m, "Give the folder set a name first.", "err"); return false; }
       if (!f.paths.length) { say(m, "Choose at least one folder first.", "err"); return false; }
+      if (f.schedule !== "" && !isHHMM(f.schedule)) { say(m, "Not saved: \"Back up at\" must be a time as HH:MM, for example 02:30 (two digits, a colon, two digits, 00:00 to 23:59). Leave it empty to back up only with Back up now.", "err"); return false; }
       saving = true;
       try {
         const done = await postSets(list => isNew || asNew ? list.concat([f]) : list.some(x => x.name === f.name) ? list.map(x => x.name === f.name ? f : x) : null);

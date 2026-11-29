@@ -61,9 +61,6 @@ var wordsAllowed = map[string][]string{
 	// the plain word, "stale" says that nothing is running.
 	"js/machines.js|stale": {"Clear the stale lock", "stale lock"},
 	"js/folders.js|stale":  {"Clear the stale lock", "stale lock"},
-	// TODO: reword in restore.js ("that keeps a copy of it") and delete this entry;
-	// the file was being edited by someone else when this rule was added.
-	"js/restore.js|held / hold": {"that holds a copy of it"},
 }
 
 // jsStrings returns the string literals and template literals of a script as

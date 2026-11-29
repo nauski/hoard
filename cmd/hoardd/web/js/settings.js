@@ -219,7 +219,7 @@
 
   // ---------- small pieces ----------
   const field = (id, label, val, extra) => html`<label class="field">${label}<input id="${id}" value="${val}" ${raw(extra || "")}></label>`;
-  const numField = (id, label, val) => html`<label class="field">${label}<input id="${id}" inputmode="numeric" value="${val || 0}"></label>`;
+  const numField = (id, label, val, hint) => html`<label class="field">${label}<input id="${id}" inputmode="numeric" value="${val || 0}">${hint ? html`<span class="hint">${hint}</span>` : ""}</label>`;
   // Which of the names still exist is told by the status; until it is known no name is called gone and nothing can be removed.
   function overrides(cfg, map, text) {
     const known = !!S.status, st = (S.status && S.status.clients) || {};
@@ -247,15 +247,19 @@
         ${f("kWeekly", "Weekly", r.keep_weekly, "Keep one backup for each of the last N weeks.")}
         ${f("kMonthly", "Monthly", r.keep_monthly, "Keep one backup for each of the last N months.")}
         ${f("kYearly", "Yearly", r.keep_yearly, "Keep one backup for each of the last N years.")}
-        <label class="field">Everything within<input id="kWithin" value="${r.keep_within || ""}" placeholder="48h"><span class="hint">Keeps every backup made within this long before the machine's newest backup, not before today: with 7d, a machine whose newest backup is from 1 March keeps everything from 22 February on, even if it never backs up again. Written as 48h, 7d or 1y6m. Empty = off.</span></label></div>
-      <p class="hint">A backup is kept when any of these rules wants it. All zero and empty: every backup is kept.</p>
+        <label class="field">Everything within<input id="kWithin" value="${r.keep_within || ""}" placeholder="48h"><span class="hint">Keeps every backup made this long before the machine's newest one. Written as 48h, 7d or 1y6m; empty = off.</span></label></div>
+      <p class="hint">A backup is kept when any of these rules wants it.</p>
       <label class="check"><input type="checkbox" id="kHot"${r.apply_to_hot ? raw(" checked") : ""}><span>Also remove old backups from the copy on this server</span></label>
-      <p class="hint">Off: every backup stays on this server and the rules apply offsite only. On: the next copy offsite removes what the rules no longer need here as well (Preview shows it).</p>
-      <div><div class="cap">Different rules</div><div id="sOver">${overrides(cfg, r.hosts, x => keepSentence(x))}</div>
+      <p class="hint">Off: the rules apply offsite only. On: they apply on this server as well.</p>
+      <div><div class="cap spaced">Different rules</div><div id="sOver">${overrides(cfg, r.hosts, x => keepSentence(x))}</div>
         <p class="hint">Rules for one machine or folder set are set on its page.</p></div>
       <div class="note">Saving does not delete anything. Old backups are removed when the nightly copy offsite runs. Preview shows what that would remove with these numbers.</div>
       <div class="actions"><button class="btn pri" data-act="save">Save</button><button class="btn" data-act="preview">Preview what would be removed</button></div>
-      <div id="sPreview" role="status"></div></div></div>`;
+      <div id="sPreview" role="status"></div></div></div>
+      <details class="more"><summary>How this works</summary><div class="more-body">
+        <p>All zero and empty: every backup is kept.</p>
+        <p>"Everything within" counts back from the machine's newest backup, not from today: with 7d, a machine whose newest backup is from 1 March keeps everything from 22 February on, even if it never backs up again.</p>
+        <p>With "Also remove old backups from the copy on this server" off, every backup stays on this server and the rules apply offsite only. On, the next copy offsite removes what the rules no longer need here as well (Preview shows it).</p></div></details>`;
   }
   async function preview(cfg, alive) {
     const out = $("#sPreview"), bad = checkKeep();
@@ -283,9 +287,8 @@
   function timeField(id, label, val, hint) {
     const odd = val && !isHHMM(val);
     return html`<div class="field"><label for="${id}">${label}</label>
-      ${odd ? html`<input id="${id}" value="${val}" data-change="night" placeholder="HH:MM">` : html`<input id="${id}" type="time" value="${val || ""}" data-change="night">`}
-      ${odd ? html`<span class="wait">This time is not in HH:MM form, so it never runs. Enter it as HH:MM.</span>` : ""}
-      <span class="hint">${hint}</span></div>`;
+      <input id="${id}" inputmode="numeric" placeholder="HH:MM" autocomplete="off" value="${val || ""}" data-change="night">
+      <span class="hint">${odd ? html`<span class="wait">This time is not in HH:MM form, so it never runs. Enter it as HH:MM.</span> ` : ""}${hint}</span></div>`;
   }
   function scheduleForm(cfg) {
     const s = cfg.schedule || {}, wd = s.check_weekday;
@@ -333,25 +336,31 @@
     return html`<div class="section"><div class="card"><div class="cap">Where and when</div><div class="form">
         <div class="field wide"><label for="alWebhook">Webhook address</label>
           <input id="alWebhook" type="password" value="${a.webhook_url || ""}" placeholder="ntfy.sh/your-topic" autocomplete="off" spellcheck="false">
-          <div class="actions"><button type="button" class="btn small" data-act="webhook-show" aria-pressed="false">Show</button></div>
-          <span class="hint">The address can contain a secret token, so it is hidden until you press Show. hoard sends each alert to it, and to the e-mail address below if one is set; with neither, nothing is sent. Works with ntfy, Discord-compatible relays and most others. Empty = no webhook; saving with it empty removes the stored address.</span></div>
+          <span class="hint">Every alert is sent here. Hidden until you press Show, as it can contain a secret token. Empty = no webhook.</span>
+          <div class="actions"><button type="button" class="btn small" data-act="webhook-show" aria-pressed="false">Show</button></div></div>
         <label class="check"><input type="checkbox" id="alOnStale"${a.on_stale ? raw(" checked") : ""}><span>Alert when a backup is overdue</span></label>
-        <p class="hint">Sent once when a machine or folder set goes past its overdue limit (see Nightly schedule), and not again until it has backed up and gone overdue again. With no limit set there, nothing is ever overdue and nothing is sent. Off: no overdue alert at all.</p>
+        <p class="hint">Sent once when a machine or folder set goes past its overdue limit. Off: no overdue alert.</p>
         <label class="check"><input type="checkbox" id="alOnFailure"${a.on_failure ? raw(" checked") : ""}><span>Alert when backups keep failing</span></label>
-        <p class="hint">On: a failed backup is reported once the number below is reached, and again only after a success has reset the count. Two kinds of failure are reported the first time they happen, with no counting: a folder set that backed up nothing (no files found), and a folder set whose folder is missing, lies outside the source root or is a link (the same cause is not repeated while it stays the same). Off: none of these alerts is sent.</p>
-        <div class="fields"><label class="field">After this many failures in a row<input id="alThreshold" inputmode="numeric" value="${a.failure_threshold || 3}"><span class="hint">Counts failed backups in a row of the same machine, or of the same folder set to the same storage; a success starts the count again. Applies to every failure except the two reported at once. Default 3.</span></label></div>
-        <p class="hint">Separate warning, with no switch: when a machine's latest backup lacks a folder this server requires of it, one alert is sent the first time hoard notices it, after the requirement was saved. It is sent whatever the two switches above say and cannot be turned off here.</p>
-        <p class="hint">Also never switched off here: a failed copy offsite, a failed clean-up of old backups, a failed integrity check (each time it happens), and files that disappeared from a backup (unless both limits below are 0).</p></div></div>
+        <p class="hint">A failed backup is reported once it has failed the number below in a row; two kinds are reported at once. Off: none of these alerts is sent.</p>
+        <div class="fields"><label class="field">After this many failures in a row<input id="alThreshold" inputmode="numeric" value="${a.failure_threshold || 3}"><span class="hint">Failures of the same machine, or of the same folder set to the same storage. Default 3.</span></label></div></div></div>
+      <details class="more"><summary>How this works</summary><div class="more-body">
+        <p>The webhook address can contain a secret token, so it is hidden until you press Show. hoard sends each alert to it, and to the e-mail address below if one is set; with neither, nothing is sent. It works with ntfy, Discord-compatible relays and most others. Saving with it empty removes the stored address.</p>
+        <p>The overdue alert is sent once when a machine or folder set goes past its overdue limit (see Nightly schedule), and not again until it has backed up and gone overdue again. With no limit set there, nothing is ever overdue and nothing is sent.</p>
+        <p>A failed backup is reported once the number of failures below is reached, and again only after a success has reset the count; the count applies to every failure except the two reported at once. Two kinds of failure are reported the first time they happen, with no counting: a folder set that backed up nothing (no files found), and a folder set whose folder is missing, lies outside the source root or is a link (the same cause is not repeated while it stays the same). With the switch off, none of these alerts is sent.</p>
+        <p>Separate warning, with no switch: when a machine's latest backup lacks a folder this server requires of it, one alert is sent the first time hoard notices it, after the requirement was saved. It is sent whatever the two switches say and cannot be turned off here.</p>
+        <p>Also never switched off here: a failed copy offsite, a failed clean-up of old backups, a failed integrity check (each time it happens), and files that disappeared from a backup (unless both limits below are 0).</p></div></details>
       <div class="card"><div class="cap">Files disappeared</div><div class="form"><div class="fields">
-        ${numField("anFiles", "Alert and keep the earlier backup when at least this many files disappear", an.files)}
-        ${numField("anPercent", "...or this share of the files (percent)", an.percent)}
+        ${numField("anFiles", "Number of files", an.files, "Alert and keep the earlier backup when at least this many files are gone. 0 = off.")}
+        ${numField("anPercent", "Share of the files (percent)", an.percent, "Or when this share of them is gone. 0 = off.")}
         <label class="field wide">Lower limits for single machines<input id="anHosts" value="${hosts}" placeholder="host=2000, other=500" spellcheck="false">
-          <span class="hint">For a machine where losing one project is already too much. The share above applies to them too. 0 in the number fields = off.</span></label></div>
-        <p class="hint">A backup with that many fewer files than the one before is flagged: you are alerted and the earlier backup is kept until you decide.</p></div></div>
+          <span class="hint">Written as name=number, separated by commas. The share above applies to them too.</span></label></div></div></div>
+      <details class="more"><summary>How this works</summary><div class="more-body">
+        <p>A backup with that many fewer files than the one before is flagged: you are alerted and the earlier backup is kept until you decide.</p>
+        <p>The lower limits are for a machine where losing one project is already too much. 0 in the number fields = off.</p></div></details>
       <div class="card"><div class="cap">E-mail</div><div class="form"><div class="fields">
         ${field("smHost", "Mail server", sm.host || "", 'placeholder="smtp.example.com"')}${field("smPort", "Port", sm.port || "", 'inputmode="numeric" placeholder="587"')}
         ${field("smUser", "User name", sm.username || "", 'autocomplete="off"')}
-        <label class="field">Password (${sm.password_set ? "set" : "not set"})<input id="smPass" type="password" autocomplete="new-password" placeholder="${sm.password_set ? "unchanged" : ""}"><span class="hint">Empty keeps the stored password; type one only to replace it. It cannot be cleared here.</span></label>
+        <label class="field">Password (${sm.password_set ? "set" : "not set"})<input id="smPass" type="password" autocomplete="new-password" placeholder="${sm.password_set ? "unchanged" : ""}"><span class="hint">Empty keeps the stored password; it cannot be cleared here.</span></label>
         ${field("smFrom", "From", sm.from || "", 'placeholder="hoard@example.com"')}${field("smTo", "To", sm.to || "", 'placeholder="you@example.com"')}</div>
         <p class="hint">Sent with the same alerts as the webhook. Empty mail server, From or To = no e-mail.</p></div></div>
       <div class="actions"><button class="btn pri" data-act="save">Save</button><button class="btn" data-act="test-email">Send a test e-mail</button></div>

@@ -80,10 +80,10 @@
   function chooser(st, current) {
     const s = sources(st);
     const items = list => list.map(c => html`<a class="item" href="${link("restore", c.hostname)}"${c.hostname === current ? raw(' aria-current="true"') : ""}>${dot(sourceState(c, st).state)}<span class="grow">${T(c.hostname)}</span><span class="meta">${isZero(c.last_snapshot) ? "no backup" : fmtAgo(c.last_snapshot, true)}</span></a>`);
-    return html`<aside class="side" aria-label="Choose what to restore from"><div class="cap">Machines</div>
+    return html`<aside class="side" aria-label="Choose what to restore from">${sideFold("Machines and folder sets", current ? T(current) : "", html`<div class="cap">Machines</div>
       ${s.machines.length ? items(s.machines) : html`<p class="hint">No machine yet.</p>`}
       <div class="cap">This server's folders</div>
-      ${s.folders.length ? items(s.folders) : html`<p class="hint">No folder set yet.</p>`}</aside>`;
+      ${s.folders.length ? items(s.folders) : html`<p class="hint">No folder set yet.</p>`}`)}</aside>`;
   }
 
   async function renderChoose(v) {
@@ -233,7 +233,7 @@
         if (op.kind === "version") return [isSet ? "The backup " + op.short + " was deleted from " + stor() + "." : "The backup " + op.short + " was deleted from this server and every offsite storage.", "ok"];
         return [op.all
           ? "Deleted " + op.dPath + " from every backup of " + dHost + (isSet ? " on every offsite storage." : ", on this server and on every offsite storage.")
-          : "Removed " + op.dPath + " from the backup of " + op.when + (isSet ? " on " + stor() + "." : ", on this server and on every offsite storage that holds a copy of it."), "ok"];
+          : "Removed " + op.dPath + " from the backup of " + op.when + (isSet ? " on " + stor() + "." : ", on this server and on every offsite storage that keeps a copy of it."), "ok"];
       }
       const m = /^incomplete: failed on (.+)$/.exec(j.message || "");
       if (op.kind === "version" && !isSet && m) {
@@ -381,8 +381,8 @@
       if (D.state === "error") return html`${top}<p class="msg err">The two backups could not be compared: ${T(D.err)}</p><div class="actions"><button class="btn" data-act="retry-diff">Try again</button></div>`;
       const d = D.d, ch = (d.changes || []).slice(0, 200), total = (d.added || 0) + (d.removed || 0) + (d.changed || 0);
       return html`${top}<p><strong>+${fmtNum(d.added)} added · −${fmtNum(d.removed)} removed · ~${fmtNum(d.changed)} changed</strong></p>
-        ${ch.length ? html`<div class="rows">${ch.map(c => html`<div class="mono">${T(c.modifier)} ${T(c.path)}</div>`)}</div>` : html`<p class="empty">Nothing changed between these two backups.</p>`}
-        ${total > ch.length && ch.length ? html`<p class="hint">…showing the first ${fmtNum(ch.length)} of ${fmtNum(total)} changes</p>` : ""}`;
+        ${total > ch.length && ch.length ? html`<p class="hint">Showing the first ${fmtNum(ch.length)} of ${fmtNum(total)} changes.</p>` : ""}
+        ${ch.length ? html`<div class="diff-list">${ch.map(c => html`<div class="mono">${T(c.modifier)} ${T(c.path)}</div>`)}</div>` : html`<p class="empty">Nothing changed between these two backups.</p>`}`;
     }
     function paintDiff() { const el = $("#rDiff"); if (el && !v.closed && cur()) setHTML(el, diffHTML()); }
     async function showDiff() {

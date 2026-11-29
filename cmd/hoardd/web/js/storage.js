@@ -14,7 +14,7 @@
   // (split: the page-safety test forbids a written-out absolute URL, even as an example)
   const mono = t => html`<span class="mono">${t}</span>`;
   const DATA_SSH = mono("<data>/ssh");
-  const REPO_HINT = html`S3: ${mono("s3:https:/" + "/ENDPOINT/BUCKET")}. SFTP (for example a Hetzner Storage Box): ${mono("sftp://USER@HOST:PORT/PATH")}, with the SSH key in ${DATA_SSH}. A folder: an absolute path.`;
+  const REPO_HINT = html`<span>S3: ${mono("s3:https:/" + "/ENDPOINT/BUCKET")}. SFTP (for example a Hetzner Storage Box): ${mono("sftp://USER@HOST:PORT/PATH")}, with the SSH key in ${DATA_SSH}. A folder: an absolute path.</span>`;
   const SFTP_NOTE = html`For an sftp address the server's key folder (${DATA_SSH}) is used: no password for the box is typed here.`;
   const CAP_MAX = 10000000;
   const CAP_SAY = "The size is a whole number of GB from 0 to 10,000,000 (0 = not set).";
@@ -78,7 +78,7 @@
   function usageView(o, fc) {
     const u = storageUsage(o.id, o.capacity_gb, S.stats, fc);
     if (u.pct === null) {
-      return html`<div class="msg">${u.used === null ? "Its size is not measured yet." : fmtBytes(u.used) + " stored."} Its size is not set: <a href="${link("storage", o.id)}">Edit</a> to add it, and a usage bar shows here.</div>`;
+      return html`<div class="msg">${u.used === null ? (S.statsWaiting ? "Measuring its size…" : "Its size is not measured yet.") : fmtBytes(u.used) + " stored."}${o.capacity_gb > 0 ? "" : html` Its size is not set: <a href="${link("storage", o.id)}">Edit</a> to add it, and a usage bar shows here.`}</div>`;
     }
     const tail = u.full === "full" ? " It is full." : u.full === "not growing" ? " It is not growing." : u.full ? " At the current growth it is " + u.full + "." : "";
     return html`${bar(u.pct, u.text + " used", u.pct > 90 ? "bad" : u.pct > 75 ? "warn" : "")}<div class="msg">${u.text} used.${tail}</div>`;
@@ -125,7 +125,7 @@
   // ---------- #/storage ----------
   function hereCard(cfg, fc) {
     const hot = S.stats && S.stats.hot, st = S.status;
-    let size = "size not measured yet";
+    let size = S.statsWaiting ? "measuring…" : "size not measured yet";
     if (hot) {
       size = fmtBytes(hot.total_size);
       if (hot.logical_size > 0) {
