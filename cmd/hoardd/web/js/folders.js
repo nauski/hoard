@@ -8,7 +8,7 @@
   route("/folders/~new", v => renderSet(v, ""));
   route("/folders/:name", v => renderSet(v, v.params.name));
 
-  const NO_ROOT = "No source root is configured, so no folders can be chosen. Set HOARD_SOURCE_ROOT on the server to the folder that holds them (in the container usually /sources, with each folder mounted read-only below it) and restart hoard. The README section \"Backing up the server's own folders\" shows how.";
+  const NO_ROOT = "No source root is configured, so no folders can be chosen. Set HOARD_SOURCE_ROOT on the server to the folder that contains them (in the container usually /sources, with each folder mounted read-only below it) and restart hoard. The README section \"Backing up the server's own folders\" shows how.";
   const why = e => e.network ? "the server did not answer" : e.message;
   const below = (p, parent) => p !== parent && p.startsWith(parent.replace(/\/+$/, "") + "/");
 

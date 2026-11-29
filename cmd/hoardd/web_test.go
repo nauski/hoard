@@ -211,3 +211,64 @@ func TestDashboardRegistersEveryRoute(t *testing.T) {
 		}
 	}
 }
+
+// Every page can be reached: each registered route belongs to a section that has
+// an entry in the menu (its first path segment is that entry's data-nav, which
+// is also what the menu marks as current), and every menu entry opens a
+// registered route. Pages below a section (a machine, a storage, a job's log,
+// the add steps) are reached from that section's page.
+func TestDashboardEveryRouteIsInTheMenu(t *testing.T) {
+	all := ""
+	for _, n := range scripts(t) {
+		all += webText(t, "js/"+n)
+	}
+	var routes []string
+	for _, m := range regexp.MustCompile(`\broute\("([^"]+)",`).FindAllStringSubmatch(all, -1) {
+		routes = append(routes, m[1])
+	}
+	if len(routes) == 0 {
+		t.Fatal("no routes found")
+	}
+	menu := map[string]string{} // data-nav -> href path
+	for _, m := range regexp.MustCompile(`<a href="#(/[^"?]*)" data-nav="([^"]*)"`).FindAllStringSubmatch(webText(t, "index.html"), -1) {
+		menu[m[2]] = m[1]
+	}
+	if len(menu) == 0 {
+		t.Fatal("no menu entries found in index.html")
+	}
+	first := func(path string) string {
+		if segs := strings.Split(strings.Trim(path, "/"), "/"); segs[0] != "" {
+			return segs[0]
+		}
+		return ""
+	}
+	for _, r := range routes {
+		if _, ok := menu[first(r)]; !ok {
+			t.Errorf("route %s has no menu entry (a link with data-nav=%q in index.html)", r, first(r))
+		}
+	}
+	matches := func(pattern, path string) bool {
+		p, q := strings.Split(strings.Trim(pattern, "/"), "/"), strings.Split(strings.Trim(path, "/"), "/")
+		if len(p) != len(q) {
+			return false
+		}
+		for i := range p {
+			if p[i] != q[i] && !strings.HasPrefix(p[i], ":") {
+				return false
+			}
+		}
+		return true
+	}
+	for nav, href := range menu {
+		found := false
+		for _, r := range routes {
+			found = found || matches(r, href)
+		}
+		if !found {
+			t.Errorf("the menu entry %q opens %s, which no page registers", nav, href)
+		}
+		if first(href) != nav {
+			t.Errorf("the menu entry %q opens %s: data-nav must be its first path segment", nav, href)
+		}
+	}
+}

@@ -86,7 +86,7 @@
   function holdsView(o, cfg) {
     const h = holds(o.id, S.status, cfg), n = h.machines.length, f = h.folders.length;
     const text = n + f === 0 ? "Nothing goes there yet" : listWords([n ? plural(n, "machine", "machines") : "", f ? plural(f, "server folder", "server folders") : ""]);
-    return html`<div class="cap">Holds</div>${text}${n + f ? html`<div class="hint">${listWords(h.machines.concat(h.folders))}</div>` : html`<div class="hint">Choose it on a machine's page.</div>`}`;
+    return html`<div class="cap">Stores</div>${text}${n + f ? html`<div class="hint">${listWords(h.machines.concat(h.folders))}</div>` : html`<div class="hint">Choose it on a machine's page.</div>`}`;
   }
   function removeText(o, cfg) {
     const h = holds(o.id, S.status, cfg), all = h.machines.concat(h.folders), lone = loneOn(o.id, S.status, cfg);
@@ -138,7 +138,7 @@
     return html`<div class="card-head">${dot("ok")}<h2>This server</h2><span class="meta">the copy on this server</span></div>
       <div class="msg">${size}${week ? " · " + week : ""}</div>
       <div class="kv">
-        <div><div class="cap">Holds</div>${plural(sources(st).machines.length, "machine", "machines")}</div>
+        <div><div class="cap">Stores</div>${plural(sources(st).machines.length, "machine", "machines")}</div>
         <div><div class="cap">Keep rules</div>${keepShort(ret)} · <a href="#/settings/keep">change</a>
           <div class="hint">${ret.apply_to_hot ? "Old backups are removed here too." : "Every backup stays here; the keep rules apply offsite."}</div></div>
         <div><div class="cap">Address</div><span class="mono">${cfg.hot_repo}</span></div>
@@ -170,7 +170,7 @@
     if (!cfg) { setHTML(v.el, failView("Storage", err)); return; }
     refreshStats();
     setHTML(v.el, html`<header class="page-head"><div><h1 class="title">Storage</h1>
-        <p class="lead">Places outside this building that hold a copy. Which machine goes where is set on the machine's own page.</p></div>
+        <p class="lead">Places outside this building that keep a copy. Which machine goes where is set on the machine's own page.</p></div>
         <div class="actions"><button class="btn pri" data-act="mirror">Send machines offsite now</button><button class="btn" data-act="check">Check every storage now</button></div></header>
       <p class="msg" id="stMsg" role="status"></p>
       <div id="stBanner"></div>
@@ -220,7 +220,7 @@
       <label class="field wide">Address<input id="eRepo" value="${o.repository}" data-change="repo" autocomplete="off"></label>
       <p class="hint field wide">${REPO_HINT}</p>
       <label class="field">Encryption password (${o.password_set ? "set" : "not set"}; leave empty to keep it)<input type="password" id="ePw" autocomplete="new-password"></label>
-      <p class="hint field wide">It encrypts everything sent there and is not your provider's login. It cannot be recovered; the recovery kit holds it.</p>
+      <p class="hint field wide">It encrypts everything sent there and is not your provider's login. It cannot be recovered; the recovery kit contains it.</p>
       <div class="fields wide" id="eS3"${s3 ? "" : raw(" hidden")}>
         <label class="field">S3 access key id<input id="eKey" value="${o.s3_access_key_id || ""}" autocomplete="off"></label>
         <label class="field">S3 secret (${o.secret_set ? "set" : "not set"}; leave empty to keep it)<input type="password" id="eSecret" autocomplete="new-password"></label></div>
@@ -371,7 +371,7 @@
         <p class="hint">Try again repeats the connection without saving it twice. To change the address or the password, open its page. Remove it again takes it out of hoard; nothing is deleted at the provider.</p>` : ""}
       ${a.result === "conflict" ? html`<p class="msg err">A storage with this name already exists and it is not the one being added here. Nothing was changed. <a href="${link("storage", a.other.id)}">Open that storage</a>.</p>` : ""}
       ${a.result === "unsaved" ? html`<p class="msg err">Not saved: ${a.error}. Nothing was stored. Try again, or go back and check the name, the address and the password.</p>` : ""}
-      ${done ? html`<div class="note"><strong>Download the recovery kit again now:</strong> it holds this password, and the kit you have does not. <a href="#/settings/kit">Recovery kit</a>.<br>Choose which machines go there on each machine's page (<a href="#/machines">Machines</a>).</div>` : ""}
+      ${done ? html`<div class="note"><strong>Download the recovery kit again now:</strong> it contains this password, and the kit you have does not. <a href="#/settings/kit">Recovery kit</a>.<br>Choose which machines go there on each machine's page (<a href="#/machines">Machines</a>).</div>` : ""}
       <div class="actions">
         ${a.result === "failed" || a.result === "unsaved" ? html`<button class="btn pri" data-act="retry">Try again</button>` : ""}
         ${a.result === "unsaved" ? html`<button class="btn" data-act="back">Back</button>` : ""}
@@ -430,7 +430,7 @@
     if (!cfg) { setHTML(v.el, failView("Add a storage", err)); return; }
     const a = { step: 1, def: !cfg.offsite.length, label: "", repo: "", capacity: 0, password: "", key: "", secret: "", id: "", result: "", error: "", stage: "", other: null, sentKey: "", savedRepo: "" };
     setHTML(v.el, html`<header class="page-head"><div><h1 class="title">Add a storage</h1>
-      <p class="lead">A place outside this building that holds a copy. Three short steps; each says what it waits for.</p></div></header>
+      <p class="lead">A place outside this building that keeps a copy. Three short steps; each says what it waits for.</p></div></header>
       <section class="card adding" id="addCard" aria-label="Add a storage"></section>`);
     paintAdd(a);
     v.cleanups.push(() => wipe(a)); // leaving the page: nothing typed stays in memory or in the page
