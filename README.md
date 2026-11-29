@@ -14,13 +14,9 @@ lets you **browse, restore, and clean up** what's stored, and **alerts you — b
 webhook or email — the moment a client goes stale or a job fails** — so a backup
 can never quietly rot for months.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hoard-server-dashboard-dark.png">
-  <img alt="Server dashboard" src="docs/images/hoard-server-dashboard-light.png">
-</picture>
+<img alt="Server dashboard: the Overview" src="docs/images/hoard-server-dashboard.png">
 
-> The screenshots below follow your GitHub theme — dark screenshots in dark
-> mode, light in light mode. Both dashboards have the same 🌙/☀️ toggle built in.
+> The server dashboard is dark. The agent's GUI has a 🌙/☀️ toggle; its screenshots follow your GitHub theme.
 
 > **Why not just use the IDrive client?** Classic IDrive personal backup has no
 > public API — the only interface is their proprietary Perl/Python `.bin`, the
@@ -49,10 +45,10 @@ can never quietly rot for months.
   server runs `restic copy` hot→storage on a schedule for every storage a host is
   routed to; each repo is separately `restic check`-able, giving you verifiable
   tiers (a 3-2-1-shaped setup). A host without a choice of its own follows the defaults: it
-  goes to every storage ticked "Use for every client that follows the defaults"; the **Offsite** button on a client row (or Manage) picks
-  other storages for that host, or none ("hot only").
+  goes to every storage ticked "Use for every client that follows the defaults"; the **Where it goes** card on the machine's page picks
+  other storages for that host, or none (then it exists only on the server).
 - **Server (`hoardd`)** — serves the API + dashboard, runs the scheduler
-  (mirror / check / prune / freshness), the backup browser, and alerts.
+  (offsite copy / integrity check / removal of old backups / freshness), Restore files, and alerts.
 - **Agent (`hoard-agent`)** — per-machine web GUI to choose what to back up, run
   backups (with live progress), and browse/restore/clean up this machine's
   backups. Delegates deletions to the server (the only side that can reach the offsite storages).
@@ -68,9 +64,13 @@ can never quietly rot for months.
 
 ## Features
 
-- **Two web dashboards** — a tabbed server dashboard for the whole fleet and a
-  per-machine agent GUI, each with contextual **ⓘ help tooltips** on the jargon.
-  No config files to hand-edit for day-to-day use.
+- **Two web dashboards** — a server dashboard with a page per job (an Overview
+  that draws where every backup goes, a page per machine, folder set and storage,
+  Activity with the live run and what waits, Restore files, Settings in five short
+  pages) and a per-machine agent GUI. No config files to hand-edit for day-to-day
+  use.
+- **A status bar on every page** — says what runs now (with progress and time
+  left), what waits for it, or when the next job runs; it links to Activity.
 - **Restore, not just download** — restore a whole snapshot, a chosen folder, or a
   single file to a destination you pick (or in place), with the same live progress
   + terminal feed as a backup. Getting data *back* is the whole point.
@@ -84,20 +84,24 @@ can never quietly rot for months.
 - **Live running-backup view** — progress bar, files/bytes, elapsed, ETA, and a
   terminal feed of every file as it's processed, **aggregated across all clients**
   on the server.
-- **Live server jobs + cancel** — the offsite mirror, integrity check, and prune
-  each show a real packs-based progress bar, elapsed, ETA, a streaming terminal,
-  and a **Cancel** button (a cancelled copy is safe — restic copy is resumable).
+- **Live server jobs + Stop** — the offsite copy, integrity check, removal of old
+  backups and the server's own folder backups show progress, elapsed, time left,
+  the files being read and a Stop button (a stopped copy is safe — restic copy is
+  resumable); a job that has to wait for another is listed and can be skipped for
+  the night.
 - **Pause, resume, cancel** any running client backup from the agent *or* the
   server, even though agents bind localhost-only (control rides the client's
   status reports back to it).
-- **Graphical folder picker** — choose what to back up by browsing, not by typing
-  absolute paths.
-- **Backup browser** — client → version → file tree → download, restore, or delete;
-  **diff** any version against the previous to see exactly what changed.
-- **Delete that actually frees space** — remove a file from one version or from
-  **all versions**, across hot *and* every offsite storage, with a type-to-confirm guard — and a
-  **retention preview** that dry-runs exactly which snapshots a policy would forget
-  before you apply it.
+- **Graphical folder picker** — choose what to back up by browsing or by pasting
+  paths (each pasted path is checked on the server).
+- **Restore files** — machine or folder set → backup → file tree → download,
+  restore, or delete; **compare** any backup with the one before to see exactly
+  what changed.
+- **Delete that actually frees space** — remove a file from one backup or from
+  **all backups** (an explicit choice, never the default), across this server *and*
+  every offsite storage, with a type-to-confirm guard — and a
+  **keep-rules preview** that dry-runs exactly which backups the rules would remove
+  before you save them.
 - **Staleness & failure alerts** — webhook **or email (SMTP)**, when a client goes
   stale *or* its backups fail N times in a row (configurable threshold), plus a
   manual retry.
@@ -118,34 +122,28 @@ can never quietly rot for months.
 - **Scheduled mirror / retention / integrity check** — nightly offsite copy,
   `restic forget --prune`, and periodic `restic check` with data re-reads.
 
-## The backup browser
+## Restore files
 
-Open the server dashboard, pick a **client**, then a **version**, and walk its
-file tree. Download any file, **restore** a file/folder/whole snapshot to a chosen
-destination, **diff** a version against the previous one, or delete a file — from
-just that version, or from **every** version to reclaim the space for good.
+Open **Restore files**, pick a machine or a folder set, then a backup, and walk
+its files. Download any file, **restore** a file/folder/whole backup to a chosen
+destination, **compare** a backup with the one before it, or delete a file — from
+just that backup, or from **all backups** to reclaim the space for good.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hoard-server-browser-dark.png">
-  <img alt="Backup browser" src="docs/images/hoard-server-browser-light.png">
-</picture>
+<img alt="Restore files" src="docs/images/hoard-server-browser.png">
 
-Because your data lives in two repos, deleting "from all versions" runs
+Because your data lives in two repos, deleting "from all backups" runs
 `restic rewrite --exclude` + `prune` on the hot repo **and** every offsite storage — otherwise
 the next mirror would copy the file straight back, or an offsite copy would keep holding it.
-The irreversible option makes you type the filename to confirm:
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hoard-delete-modal-dark.png">
-  <img alt="Delete from all versions" src="docs/images/hoard-delete-modal-light.png">
-</picture>
+The dialog asks "From this backup only" or "From ALL backups of the machine" (nothing
+is preselected for the second by accident: the API refuses a delete that names neither a
+backup nor `all`), and the irreversible option makes you type the file name to confirm.
 
 ## The agent
 
 Each machine runs `hoard-agent`, a local web GUI (default `http://127.0.0.1:7420`).
 Pick folders with the browser, set a daily time (`21:00`) or an interval (`1h`; a
 run missed while the machine was asleep or off starts as soon as it is back), hit **Back up now**, and watch
-live progress. The same backup browser is here too, scoped to this machine — and
+live progress. The same file browser is here too, scoped to this machine — and
 its deletes are delegated to the server so they hit the offsite storages as well.
 
 <picture>
@@ -164,26 +162,28 @@ every file being processed (colour-coded new / changed / unchanged).
   <img alt="Agent running a backup" src="docs/images/hoard-running-agent-light.png">
 </picture>
 
-The server rolls this up for the **whole fleet** — one panel per client currently
-backing up, each with the same live feed and controls. Pause or cancel a remote
-client's backup right from here. Since agents bind localhost-only, control travels
-back on the status reports each agent already sends the server every second.
+The server's **Activity** page rolls this up for the whole fleet — one panel per
+machine currently backing up, each with the same live feed and controls. Pause or
+stop a remote machine's backup right from here. Since agents bind localhost-only,
+control travels back on the status reports each agent already sends the server
+every second. The status bar above every page says what runs now (with progress
+and time left), what waits for it, or when the next job runs.
 
-The server's **own** jobs get the same visibility: kick off an offsite mirror or an
-integrity check and you get a live **packs-based progress bar, elapsed, ETA, a
-streaming restic terminal, and a Cancel button** — no more staring at a bare
-spinner wondering whether a 30 GB offsite copy is halfway done or stuck.
+The server's **own** jobs get the same visibility: start an offsite copy or an
+integrity check and you get a live progress bar, elapsed time, time left, the files
+being read and a Stop button — no more staring at a bare spinner wondering whether
+a 30 GB offsite copy is halfway done or stuck. A scheduled job that finds another
+one running **waits** instead of being skipped; while it waits it is listed under
+Activity (with when it was due) and in the status bar, and **Skip tonight** takes
+it off the list. A job that is already waiting is not queued twice.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hoard-running-server-dark.png">
-  <img alt="Server watching all clients" src="docs/images/hoard-running-server-light.png">
-</picture>
+<img alt="Activity: a backup running" src="docs/images/hoard-running-server.png">
 
 ## Quick start — server (Docker / TrueNAS)
 
 1. **Create an offsite bucket** (for example on IDrive e2) and an access key. Note
    the S3 endpoint, e.g. `s3:https://s3.<region>.idrivee2.com/<bucket>`. More
-   storages can be added later in the dashboard (Settings → Offsite storage).
+   storages can be added later in the dashboard (Storage → Add an offsite storage).
 
 2. **Write `config.json`** (see `config.example.json`). Keep secrets out of the
    file and pass them as env vars instead.
@@ -255,12 +255,13 @@ the app's storage settings and add the environment variable; the existing
 dashboard, because it is a security boundary: **whoever can log in to the
 dashboard can read every file below it** (browse a backup, download a file).
 Set a dashboard password. Paths are checked after resolving symlinks, so a link
-that leads out of the root is refused. Without the variable the Settings
-section says "No source root is configured" and no folder set can be saved.
+that leads out of the root is refused. Without the variable the Server
+folders page says "No source root is configured" and no folder set can be saved.
 
-**2. Define folder sets** under Settings → *This server's folders*: a name,
-the folders (ticked in a browser of the source root), exclude patterns, a time
-of day (empty = only "Back up now") and the offsite storages. Sets with
+**2. Define folder sets** under **Server folders**: a name, the folders (ticked
+in a browser of the source root, or pasted as paths, one per line — each is
+checked on the server), exclude patterns, a time of day (empty = only "Back up
+now") and the offsite storages. Sets with
 different schedules are simply different sets. In the config file this is
 `server_folders` (see `config.example.json`).
 
@@ -268,8 +269,8 @@ different schedules are simply different sets. In the config file this is
 
 - It is a host of its own: its name is the snapshot host (`restic backup
   --host <name>`), so `retention.hosts`, `schedule.stale_after_hosts` and
-  `anomaly.hosts` take that name, and it has a row on the Overview marked
-  *server*. The name cannot be changed later (remove the set and add a new one)
+  `anomaly.hosts` take that name, and it has its own page under Server
+  folders and a node on the Overview. The name cannot be changed later (remove the set and add a new one)
   and must differ from every client. A client that backs up under a set's
   name anyway (possible in the shared repository) is not mirrored offsite and
   is alerted at every mirror until one of the two is renamed.
@@ -277,7 +278,9 @@ different schedules are simply different sets. In the config file this is
   per storage). A storage that fails is reported and the others still run.
   Failure alerts follow `alert.on_failure` / `alert.failure_threshold` per set
   and storage.
-- A run waits for a running mirror, check or other job instead of being skipped.
+- A run waits for a running mirror, check or other job instead of being skipped;
+  while it waits it is listed under Activity and in the status bar and can be
+  skipped for that night. A set that is already waiting is not queued twice.
   The reverse is not true: a mirror, integrity check or restore fire-drill
   whose time falls into a running server backup is skipped that day, so keep
   their times clear of long server backups, and do not give a set the same
@@ -310,15 +313,15 @@ different schedules are simply different sets. In the config file this is
   series that never expires.
   Removing a set from hoard deletes nothing at the storage.
 - Versions can be browsed, single files downloaded, and paths or whole
-  versions deleted on the Browse tab. Browse, download, compare, "release
-  hold/pin" and delete only accept a version that belongs to that set; a
+  versions deleted on **Restore files**. Browse, download, compare, "release"
+  and delete only accept a version that belongs to that set; a
   version id of another host is refused, and a shortened version id must match
   exactly one version of the set. Deleting one version acts on the storage
   the versions are shown from (the first ticked storage that has any); "all
   versions" of a path is removed on every storage. A set on several
-  storages is checked for vanished files on each of them; while such a
-  warning from another storage is open, Browse shows the set's versions on
-  that storage, so Review and "release hold" reach the held snapshot. Release
+  storages is checked for disappeared files on each of them; while such a
+  warning from another storage is open, Restore files shows the set's versions on
+  that storage, so "See what disappeared" and "release" reach the kept earlier backup. Release
   it before you dismiss the warning. Restoring a whole set is done with
   restic and the recovery kit, which lists each storage's folder sets.
 
@@ -485,7 +488,9 @@ All fields are in `config.example.json`. Highlights:
   changed), `label`, `default` (receives hosts without a routing entry),
   `repository`, `password`, `s3_access_key_id`, `s3_secret_access_key`,
   `limit_upload_kibps` / `limit_download_kibps` (transfer caps in KiB/s for that
-  storage's mirror, `0` = unlimited; each agent has the same knobs for its push).
+  storage's mirror, `0` = unlimited; each agent has the same knobs for its push),
+  `capacity_gb` (optional size of the storage in GB, for the dashboard's usage
+  bar and forecast).
 - `routing` — per host, the storage ids it is copied to, e.g. `{"lab": []}` keeps
   `lab` hot-only. A host without an entry goes to every `default` storage. Snapshots
   copied before a storage was unticked stay there until retention or a delete
@@ -500,7 +505,10 @@ All fields are in `config.example.json`. Highlights:
 - `anomaly.files` / `anomaly.percent` — mass-deletion alert (defaults `10000` /
   `50`, `0` = off). When a host's newest backup has that many fewer files than the
   one before it (or that share of them), hoard alerts, flags the client on the
-  dashboard, and tags the previous snapshot `hold`. Snapshots tagged `hold` or
+  dashboard, and tags the previous snapshot `hold`. When keeping the earlier backup
+  fails (for example on a stale lock left by a crashed job), the dashboard shows why
+  and offers to clear the lock (`restic unlock`, which removes only stale locks).
+  Snapshots tagged `hold` or
   `pin` (from "Back up and pin" / `hoard-agent backup -pin`) are kept by every
   retention policy until released in the browser. `anomaly.hosts` sets
   thresholds per host, e.g. `{"hourly-vm": {"files": 2000, "percent": 50}}` when
@@ -527,7 +535,7 @@ is set, never the value.
 
 | Method + path | Purpose |
 |---|---|
-| `GET /api/status` | Running job + **live server-job view** (progress/tail), per-client freshness, verify badge, last result per job. |
+| `GET /api/status` | Running job + **live server-job view** (progress/tail), per-client freshness, verify badge, last result per job, the waiting server backups and the next scheduled job. |
 | `GET /api/stats` | Repo sizes — logical vs stored (dedup/compression savings). |
 | `GET /api/forecast` | Projected repo-size growth from recorded samples. |
 | `GET /api/snapshots?host=` | Live `restic snapshots` from the hot repo; for a folder set of the server (`host`), its versions from its offsite storage. |
@@ -538,12 +546,15 @@ is set, never the value.
 | `GET /api/ls?id=&path=` | List one directory level inside a snapshot. |
 | `GET /api/diff?id=&parent=` | What changed between a version and the previous. |
 | `GET /api/download?id=&path=` | Stream a file from a snapshot. |
+| `GET /api/server/check?path=` | Whether a path can be a folder of a folder set (same errors as saving). |
 | `GET /api/server/browse?dir=` | Sub-directories of a folder under `HOARD_SOURCE_ROOT`, for the folder picker (names only, no files). |
 | `GET /api/recovery-kit` | Download the plain-text recovery kit. |
 | `POST /api/restore` | Restore a snapshot / path to a destination. |
 | `POST /api/actions/mirror` · `check` · `server-backup?name=` | Trigger a mirror, an integrity check or a server folder set now (202, or 409 if busy). |
 | `POST /api/actions/cancel` | Cancel the running server job (409 if idle). |
-| `POST /api/purge` | Remove a path from one version or all versions of a `host`, across hot + every offsite storage. |
+| `POST /api/actions/skip` | Take a waiting server backup off the waiting list for this time (`{job}`; 404 when it is not waiting). |
+| `POST /api/clients/unlock` | Remove stale locks from a host's repository: its repository on this server, or each storage of a folder set (`{host}`). |
+| `POST /api/purge` | Remove a path from one version (`version`) or, only when asked explicitly with `all: true`, from every version of a `host` (required), across hot + every offsite storage. 409 while a job runs. |
 | `POST /api/delete-version` | Delete one whole snapshot (hot + its offsite twins). |
 | `GET/POST /api/config` (+ `/config/{retention-preview,test-offsite,init-offsite,test-email,ack-kit}`) | Read/update settings; preview retention; test/init offsite; send a test email; ack the recovery kit. |
 | `POST /api/clients/offsite` | Set which offsite storages a host goes to (`storages`: ids, or `null` for the defaults). |
@@ -552,6 +563,8 @@ is set, never the value.
 | `GET /healthz` | Liveness. |
 
 `ls`, `diff`, `download`, `untag` and `delete-version` take an optional `host`; when it names a folder set of the server, the request is answered from that set's offsite repository instead of a hot repository.
+
+Job results in `jobs` and `/api/history` carry `bytes_added` for copies offsite and server folder backups.
 
 **Agent (`hoard-agent`)** — `GET/POST /api/config`, `GET /api/status` (with live
 progress), `POST /api/backup`, `POST /api/restore`, `GET /api/browse` (folder
@@ -574,8 +587,7 @@ docker build -t nauski/hoard:$v -t nauski/hoard:latest .   # server image (bundl
 nix build .#hoardd .#hoard-agent        # or via the flake
 ```
 
-Each dashboard is a single embedded `web/index.html` (`go:embed`) — no build
-step, no node_modules. No external Go modules, so the flake's `vendorHash` is
+The server dashboard is plain files in `cmd/hoardd/web/` (`index.html`, `app.css`, `js/*.js`) and the agent's is one `web/index.html`, both embedded with `go:embed` — no build step, no node_modules, no external requests. `scripts/dashboard-screenshots.sh` starts a scratch server with fixture data and screenshots every page at 1360 and 390 px. No external Go modules, so the flake's `vendorHash` is
 `null`.
 
 ## Security note
@@ -614,7 +626,7 @@ Things to know:
 - Clients enrolled before the switch still point at the shared repo, which
   rest-server no longer serves: enroll each again with a new token
   (`hoard-agent -enroll …`, agent 0.29+). The dashboard marks them
-  "shared repo: re-enroll". Their old backups stay browsable on the dashboard.
+  "Enrol it again" on the machine's page. Their old backups stay browsable on the dashboard.
 - Each new repository starts empty, so the first backup after re-enrolling
   uploads everything again, and identical files on two machines are stored
   once per machine on the NAS. They still deduplicate in the offsite repo.
@@ -622,9 +634,10 @@ Things to know:
   (`rest:http://name:secret@server:8000/name/`); it lives in the agent's 0600
   config file.
 
-**Managing clients from the server dashboard.** Each client row has a
-**Manage** button where the server sets what that client must back up: required
-paths, excludes, schedule and priority settings, plus "Back up now". It needs
+**Managing clients from the server dashboard.** Each machine's page (**Machines**,
+then the machine) sets what that machine must back up: required paths, excludes,
+schedule and priority settings, its offsite storages, its keep rules and overdue
+limit, plus "Back up now". It needs
 private repositories (above) and agent 0.33+, and it is off until you opt in on
 the client:
 
@@ -662,8 +675,9 @@ What "cannot remove" means in practice: whoever controls the client machine can
 still edit its config, turn management off or stop the agent, so the agent's
 refusal is a guard rail. The guarantee is on the server: after every backup it
 checks that the snapshot covers every required path, and it alerts and marks
-the client "required path missing" if not, and "management off on client" (with
-an alert) when a client stops accepting its settings. In the other direction,
+the machine "A folder this server requires is not in its backups" if not, and "It
+ignores the settings saved here" (with an alert) when a client stops accepting its
+settings. In the other direction,
 whoever controls the server or knows the dashboard password can make a managed
 client back up any file its user can read; that is why it is opt-in per
 machine. "Back up now" only reaches agents that run continuously.
