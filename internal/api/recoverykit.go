@@ -51,6 +51,12 @@ func buildRecoveryKit(c *config.Config, resticVer string, now time.Time) string 
 			fmt.Fprintf(&b, "S3 Access Key ID    : %s\n", val(o.S3AccessKeyID))
 			fmt.Fprintf(&b, "S3 Secret Access Key: %s\n", val(o.S3SecretAccessKey))
 		}
+		if sets := c.ServerFoldersOn(o.ID); len(sets) > 0 {
+			b.WriteString("Folders of the server itself stored here (the snapshot host is the name):\n")
+			for _, f := range sets {
+				fmt.Fprintf(&b, "  %-20s %s\n", f.Name, strings.Join(f.Paths, ", "))
+			}
+		}
 		b.WriteString("\nRestore (paste into a shell with restic installed):\n")
 		if strings.TrimSpace(o.Repository) == "" {
 			b.WriteString("  (repository not configured — nothing to restore from here)\n\n")

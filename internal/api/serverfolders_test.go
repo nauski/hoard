@@ -1,0 +1,319 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nauski/hoard/internal/config"
+	"github.com/nauski/hoard/internal/state"
+)
+
+// folderServer returns a server with storages a ("Alpha") and b ("Beta"), an
+// enrolled client "laptop", a hot-repository host "desk", and a source root
+// holding the directories one and two, a file, and a symlink out of the root.
+func folderServer(t *testing.T) (*Server, *config.Store, *state.Store, string) {
+	t.Helper()
+	root := t.TempDir()
+	for _, d := range []string{"one", "two"} {
+		if err := os.Mkdir(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "file.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(root, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	c := twoOffsiteConfig()
+	c.SourceRoot = root
+	c.Clients = map[string]config.Client{"laptop": {}}
+	srv, cfg, st := offsiteServer(t, c)
+	st.SetClients(map[string]state.Client{"desk": {Hostname: "desk"}})
+	return srv, cfg, st, root
+}
+
+func getReq(h http.HandlerFunc, path string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	h(w, httptest.NewRequest(http.MethodGet, path, nil))
+	return w
+}
+
+// setsBody is a POST /api/config body holding the given folder sets.
+func setsBody(t *testing.T, sets ...config.ServerFolders) string {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{"server_folders": sets})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func TestBrowseListsDirectoriesOnly(t *testing.T) {
+	srv, _, _, root := folderServer(t)
+	for _, q := range []string{"", "?dir=" + root} {
+		w := getReq(srv.handleServerBrowse, "/api/server/browse"+q)
+		var got struct {
+			Dir  string
+			Dirs []struct{ Name, Path string }
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != 200 {
+			t.Fatalf("%q: %d %s", q, w.Code, w.Body)
+		}
+		if got.Dir != root || len(got.Dirs) != 2 || got.Dirs[0].Name != "one" || got.Dirs[1].Path != filepath.Join(root, "two") {
+			t.Fatalf("%q: listing = %+v, want exactly the directories one and two", q, got)
+		}
+		if strings.Contains(w.Body.String(), "file.txt") || strings.Contains(w.Body.String(), "escape") {
+			t.Fatalf("listing leaks a file or a link out of the root: %s", w.Body)
+		}
+	}
+}
+
+func TestBrowseRefusesPathsOutsideTheRoot(t *testing.T) {
+	srv, cfg, _, root := folderServer(t)
+	for _, dir := range []string{"/", filepath.Dir(root), root + "/../", filepath.Join(root, "escape"), filepath.Join(root, "file.txt"), "one", filepath.Join(root, "nope")} {
+		if w := getReq(srv.handleServerBrowse, "/api/server/browse?dir="+dir); w.Code != 400 {
+			t.Errorf("dir %q: got %d %s, want 400", dir, w.Code, w.Body)
+		}
+	}
+	cfg.Update(func(c *config.Config) { c.SourceRoot = "" })
+	w := getReq(srv.handleServerBrowse, "/api/server/browse")
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "no source root is configured") {
+		t.Fatalf("no root: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestBrowseNeedsTheDashboardLogin(t *testing.T) {
+	srv, _, _ := authServer(t, func(c *config.Config) { c.DashboardPassword = "pw"; c.SourceRoot = t.TempDir() })
+	if w := do(t, srv, http.MethodGet, "/api/server/browse", "", nil); w.Code != http.StatusUnauthorized {
+		t.Fatalf("without login: %d", w.Code)
+	}
+	if w := do(t, srv, http.MethodGet, "/api/server/browse", "", func(r *http.Request) { r.SetBasicAuth("x", "pw") }); w.Code != 200 {
+		t.Fatalf("with login: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestConfigServerFoldersRoundTrip(t *testing.T) {
+	srv, cfg, _, root := folderServer(t)
+	one := filepath.Join(root, "one")
+	body := setsBody(t, config.ServerFolders{Name: " nas ", Paths: []string{one + "/", one, " "}, Excludes: []string{" *.tmp ", ""}, Schedule: "06:00", Storages: []string{"a"}})
+	if w := post(t, srv.handleSetConfig, "/api/config", body); w.Code != 200 {
+		t.Fatalf("set: %d %s", w.Code, w.Body)
+	}
+	want := config.ServerFolders{Name: "nas", Paths: []string{one}, Excludes: []string{"*.tmp"}, Schedule: "06:00", Storages: []string{"a"}}
+	if got := cfg.Load().ServerFolders; len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+		t.Fatalf("stored = %+v, want %+v", got, want)
+	}
+	var got struct {
+		ServerFolders []config.ServerFolders `json:"server_folders"`
+		SourceRoot    string                 `json:"source_root"`
+	}
+	w := getReq(srv.handleGetConfig, "/api/config")
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.SourceRoot != root || len(got.ServerFolders) != 1 || !reflect.DeepEqual(got.ServerFolders[0], want) {
+		t.Fatalf("GET /api/config = %s", w.Body)
+	}
+	// A save without the key leaves the sets alone; an empty list removes them.
+	post(t, srv.handleSetConfig, "/api/config", `{"alert":{"on_stale":true}}`)
+	if len(cfg.Load().ServerFolders) != 1 {
+		t.Fatal("sets lost by a save that did not mention them")
+	}
+	post(t, srv.handleSetConfig, "/api/config", `{"server_folders":[]}`)
+	if len(cfg.Load().ServerFolders) != 0 {
+		t.Fatal("empty list did not remove the sets")
+	}
+	w = getReq(srv.handleGetConfig, "/api/config")
+	if !strings.Contains(w.Body.String(), `"server_folders":[]`) {
+		t.Fatalf("server_folders must always be an array: %s", w.Body)
+	}
+}
+
+func TestConfigRejectsBadServerFolders(t *testing.T) {
+	srv, cfg, _, root := folderServer(t)
+	one := filepath.Join(root, "one")
+	ok := config.ServerFolders{Name: "nas", Paths: []string{one}, Storages: []string{"a"}}
+	with := func(mut func(*config.ServerFolders)) string {
+		f := ok
+		mut(&f)
+		return setsBody(t, f)
+	}
+	for name, body := range map[string]string{
+		"bad name":          with(func(f *config.ServerFolders) { f.Name = "My NAS" }),
+		"duplicate name":    setsBody(t, ok, ok),
+		"enrolled client":   with(func(f *config.ServerFolders) { f.Name = "laptop" }),
+		"hot host":          with(func(f *config.ServerFolders) { f.Name = "desk" }),
+		"no paths":          with(func(f *config.ServerFolders) { f.Paths = nil }),
+		"relative path":     with(func(f *config.ServerFolders) { f.Paths = []string{"one"} }),
+		"outside the root":  with(func(f *config.ServerFolders) { f.Paths = []string{"/"} }),
+		"symlink out":       with(func(f *config.ServerFolders) { f.Paths = []string{filepath.Join(root, "escape")} }),
+		"missing directory": with(func(f *config.ServerFolders) { f.Paths = []string{filepath.Join(root, "nope")} }),
+		"unknown storage":   with(func(f *config.ServerFolders) { f.Storages = []string{"zzz"} }),
+		"bad schedule":      with(func(f *config.ServerFolders) { f.Schedule = "6am" }),
+	} {
+		w := post(t, srv.handleSetConfig, "/api/config", body)
+		if w.Code != 400 || !strings.Contains(w.Body.String(), `"error"`) {
+			t.Errorf("%s: got %d %s, want 400 with an error", name, w.Code, w.Body)
+		}
+	}
+	if len(cfg.Load().ServerFolders) != 0 {
+		t.Fatalf("a rejected save changed the config: %+v", cfg.Load().ServerFolders)
+	}
+	// Without a source root nothing with paths can be saved.
+	cfg.Update(func(c *config.Config) { c.SourceRoot = "" })
+	w := post(t, srv.handleSetConfig, "/api/config", setsBody(t, ok))
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "no source root is configured") {
+		t.Fatalf("no root: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestRemovedStorageIsDroppedFromEverySet(t *testing.T) {
+	srv, cfg, _, root := folderServer(t)
+	one := filepath.Join(root, "one")
+	sets := []config.ServerFolders{
+		{Name: "nas", Paths: []string{one}, Storages: []string{"a", "b"}},
+		{Name: "k8s", Paths: []string{one}, Storages: []string{"b"}},
+	}
+	if w := post(t, srv.handleSetConfig, "/api/config", setsBody(t, sets...)); w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	// The dashboard posts both lists; the sets still name the storage being removed.
+	raw, _ := json.Marshal(map[string]any{
+		"offsite":        []map[string]any{{"id": "a", "label": "Alpha", "repository": "r:a", "default": true}},
+		"server_folders": sets,
+	})
+	if w := post(t, srv.handleSetConfig, "/api/config", string(raw)); w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	got := cfg.Load().ServerFolders
+	if !reflect.DeepEqual(got[0].Storages, []string{"a"}) || len(got[1].Storages) != 0 {
+		t.Fatalf("storages after removing b = %v and %v", got[0].Storages, got[1].Storages)
+	}
+	// Also when only the storage list is posted.
+	if w := post(t, srv.handleSetConfig, "/api/config", `{"offsite":[]}`); w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if got := cfg.Load().ServerFolders; len(got) != 2 || len(got[0].Storages) != 0 {
+		t.Fatalf("sets after removing every storage = %+v", got)
+	}
+}
+
+func TestStatusShowsARowPerFolderSet(t *testing.T) {
+	srv, cfg, st, root := folderServer(t)
+	cfg.Update(func(c *config.Config) {
+		c.ServerFolders = []config.ServerFolders{
+			{Name: "nas", Paths: []string{root}, Schedule: "06:00", Storages: []string{"b"}},
+			{Name: "new", Paths: []string{root}},
+		}
+	})
+	when := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	st.UpdateClients(func(m map[string]state.Client) {
+		m["nas"] = state.Client{Hostname: "nas", Storage: "b", SnapshotID: "abcd1234", LastSnapshot: when, Size: 42,
+			Anomaly: &state.Anomaly{PrevID: "p", NewID: "n", FilesBefore: 10, FilesAfter: 1}}
+	})
+	var got struct {
+		Clients map[string]struct {
+			Kind         string    `json:"kind"`
+			Offsite      []string  `json:"offsite"`
+			Schedule     string    `json:"schedule"`
+			HotOnly      bool      `json:"hot_only"`
+			OwnRepo      bool      `json:"own_repo"`
+			Size         uint64    `json:"size"`
+			SnapshotID   string    `json:"snapshot_id"`
+			LastSnapshot time.Time `json:"last_snapshot"`
+			Anomaly      *struct {
+				FilesBefore int `json:"files_before"`
+			} `json:"anomaly"`
+		}
+	}
+	w := getReq(srv.handleStatus, "/api/status")
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	nas, fresh := got.Clients["nas"], got.Clients["new"]
+	if nas.Kind != "server" || !reflect.DeepEqual(nas.Offsite, []string{"b"}) || nas.Schedule != "06:00" ||
+		nas.HotOnly || nas.OwnRepo || nas.Size != 42 || nas.SnapshotID != "abcd1234" || !nas.LastSnapshot.Equal(when) ||
+		nas.Anomaly == nil || nas.Anomaly.FilesBefore != 10 {
+		t.Fatalf("nas row = %+v", nas)
+	}
+	if fresh.Kind != "server" || fresh.Offsite == nil || len(fresh.Offsite) != 0 || fresh.HotOnly || !fresh.LastSnapshot.IsZero() {
+		t.Fatalf("row of a set without a backup = %+v", fresh)
+	}
+	if got.Clients["desk"].Kind != "" || got.Clients["laptop"].Kind != "" {
+		t.Fatal("a client is marked as a server row")
+	}
+}
+
+func TestServerBackupAction(t *testing.T) {
+	srv, cfg, _, root := folderServer(t)
+	cfg.Update(func(c *config.Config) {
+		c.ServerFolders = []config.ServerFolders{{Name: "nas", Paths: []string{root}, Storages: []string{"a"}}, {Name: "off", Paths: []string{root}}}
+	})
+	if w := post(t, srv.handleServerBackupNow, "/api/actions/server-backup?name=nope", ""); w.Code != http.StatusNotFound {
+		t.Fatalf("unknown set: %d", w.Code)
+	}
+	if w := post(t, srv.handleServerBackupNow, "/api/actions/server-backup?name=off", ""); w.Code != http.StatusBadRequest {
+		t.Fatalf("set without storages: %d", w.Code)
+	}
+	w := post(t, srv.handleServerBackupNow, "/api/actions/server-backup?name=nas", "")
+	if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"job":"server-backup:nas"`) {
+		t.Fatalf("start: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestFolderSetIsRefusedWhereOnlyAClientFits(t *testing.T) {
+	srv, cfg, _, root := folderServer(t)
+	cfg.Update(func(c *config.Config) {
+		c.ServerFolders = []config.ServerFolders{{Name: "nas", Paths: []string{root}, Storages: []string{"a"}}}
+	})
+	for path, call := range map[string]struct {
+		h    http.HandlerFunc
+		body string
+	}{
+		"/api/clients/offsite": {srv.handleSetClientOffsite, `{"host":"nas","storages":[]}`},
+		"/api/clients/config":  {srv.handleSetClientConfig, `{"host":"nas","settings":{"paths":["/x"]}}`},
+		"/api/clients/backup":  {srv.handleClientBackup, `{"host":"nas"}`},
+		"/api/restore":         {srv.handleRestore, `{"id":"abcd1234","host":"nas"}`},
+		"/api/report":          {srv.handleReport, `{"host":"nas","last_result":{"ok":false,"message":"x"}}`},
+		"/api/enroll/redeem":   {srv.handleEnrollRedeem, `{"token":"t","host":"nas"}`},
+	} {
+		if w := post(t, call.h, path, call.body); w.Code != 400 || !strings.Contains(w.Body.String(), "folder set") {
+			t.Errorf("%s: got %d %s, want 400 naming the folder set", path, w.Code, w.Body)
+		}
+	}
+	if _, ok := cfg.Load().Routing["nas"]; ok {
+		t.Fatal("a routing entry was written for a folder set")
+	}
+	// The same calls still work for a client.
+	if w := post(t, srv.handleSetClientOffsite, "/api/clients/offsite", `{"host":"desk","storages":[]}`); w.Code != 200 {
+		t.Fatalf("client refused: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestRecoveryKitListsFolderSetsPerStorage(t *testing.T) {
+	c := twoOffsiteConfig()
+	c.ServerFolders = []config.ServerFolders{
+		{Name: "truenas", Paths: []string{"/sources/Slow/Temp", "/sources/Slow/archive"}, Storages: []string{"b"}},
+		{Name: "idle", Paths: []string{"/sources/idle"}},
+	}
+	kit := buildRecoveryKit(c, "0.18.0", time.Now())
+	alpha, beta := strings.Index(kit, "OFFSITE: Alpha"), strings.Index(kit, "OFFSITE: Beta")
+	line := strings.Index(kit, "truenas")
+	if alpha < 0 || beta < alpha || line < beta {
+		t.Fatalf("truenas must be listed in the Beta section:\n%s", kit)
+	}
+	if !strings.Contains(kit[line:], "/sources/Slow/Temp, /sources/Slow/archive") {
+		t.Fatalf("paths missing:\n%s", kit)
+	}
+	if strings.Contains(kit, "/sources/idle") {
+		t.Fatal("a set that is stored nowhere must not be listed under a storage")
+	}
+}

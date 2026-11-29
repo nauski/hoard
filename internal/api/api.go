@@ -90,6 +90,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/history", s.handleHistory)
 	mux.HandleFunc("POST /api/actions/mirror", s.action("mirror"))
 	mux.HandleFunc("POST /api/actions/check", s.action("check"))
+	mux.HandleFunc("POST /api/actions/server-backup", s.handleServerBackupNow)
+	// Folder picker over the server's own filesystem, inside HOARD_SOURCE_ROOT.
+	// Behind requireAdmin like every dashboard route.
+	mux.HandleFunc("GET /api/server/browse", s.handleServerBrowse)
 	mux.HandleFunc("POST /api/actions/cancel", s.handleCancel)
 	// Backup browser (reads the fast hot repo; deletes hit hot + offsite).
 	mux.HandleFunc("GET /api/stats", s.handleStats)
@@ -145,12 +149,17 @@ type offsiteStatus struct {
 
 // statusClient is a client plus where its snapshots go offsite: Offsite is the
 // effective list, OffsiteServer the server-side routing entry (nil while the
-// defaults apply), OffsiteWish what the client itself asked for.
+// defaults apply), OffsiteWish what the client itself asked for. A folder set
+// of this server appears as a row too, with Kind "server" and its own storages
+// in Offsite.
 type statusClient struct {
 	state.Client
 	Offsite       []string `json:"offsite"`
 	OffsiteServer []string `json:"offsite_server"`
 	OffsiteWish   []string `json:"offsite_wish"`
+	// Kind is "server" for a folder set of this server; Schedule is its HH:MM.
+	Kind     string `json:"kind,omitempty"`
+	Schedule string `json:"schedule,omitempty"`
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
@@ -200,6 +209,18 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			sc.OffsiteServer = append([]string{}, routed...)
 		}
 		view[h] = sc
+	}
+	// One row per folder set of this server, also before its first backup.
+	// It has no hot copy, so neither "hot only" nor routing applies.
+	for _, f := range cfg.ServerFolders {
+		c := snap.Clients[f.Name]
+		if c.Storage == "" {
+			c = state.Client{} // no row yet (a same-named hot row is not this set)
+		}
+		c.Hostname = f.Name
+		c.Busy = s.sched.Running() == "server-backup:"+f.Name
+		view[f.Name] = statusClient{Client: c, Kind: "server", Schedule: f.Schedule,
+			Offsite: append([]string{}, f.Storages...)}
 	}
 	stores := make([]offsiteStatus, 0, len(cfg.Offsite))
 	for _, o := range cfg.Offsite {

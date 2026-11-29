@@ -17,12 +17,18 @@ const serverRestoreHost = "server-restore"
 func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ID        string `json:"id"`
+		Host      string `json:"host"`
 		Path      string `json:"path"`
 		Target    string `json:"target"`
 		Overwrite string `json:"overwrite"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing snapshot id"})
+		return
+	}
+	// Folder-set snapshots live offsite only; from the dashboard they can be
+	// browsed and single files downloaded, not restored.
+	if s.refuseFolderSet(w, req.Host) {
 		return
 	}
 	if s.sched.Running() != "" {

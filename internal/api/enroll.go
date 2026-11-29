@@ -79,6 +79,11 @@ func (s *Server) handleEnrollRedeem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	private := s.cfg.Load().PrivateRepos
+	// A client must not take the name of a folder set (checked before the
+	// single-use token is spent).
+	if s.refuseFolderSet(w, body.Host) {
+		return
+	}
 	// Check the name before spending the single-use token.
 	if private && !config.ValidClientName(body.Host) {
 		msg := "this server gives each client its own repository and needs the client's host name; use hoard-agent 0.29 or newer"

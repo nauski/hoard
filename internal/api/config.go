@@ -51,8 +51,12 @@ type configResponse struct {
 	HotPasswordSet bool                `json:"hot_password_set"`
 	Offsite        []offsiteView       `json:"offsite"`
 	Routing        map[string][]string `json:"routing"`
-	SMTP           smtpView            `json:"smtp"`
-	RecoveryKitAck bool                `json:"recovery_kit_ack"`
+	// ServerFolders are the folder sets of this server; SourceRoot is where
+	// their paths must lie (HOARD_SOURCE_ROOT, read only, empty when unset).
+	ServerFolders  []config.ServerFolders `json:"server_folders"`
+	SourceRoot     string                 `json:"source_root"`
+	SMTP           smtpView               `json:"smtp"`
+	RecoveryKitAck bool                   `json:"recovery_kit_ack"`
 	// DashboardPasswordSet is write-only state: the password itself never
 	// leaves the server. Clients lists the machines with their own repository.
 	DashboardPasswordSet bool     `json:"dashboard_password_set"`
@@ -71,6 +75,8 @@ func (s *Server) configView() configResponse {
 		HotPasswordSet: c.Hot.Password != "",
 		Offsite:        offsiteViews(c),
 		Routing:        c.Routing,
+		ServerFolders:  append([]config.ServerFolders{}, c.ServerFolders...),
+		SourceRoot:     c.SourceRoot,
 		SMTP: smtpView{
 			Host: c.SMTP.Host, Port: c.SMTP.Port, Username: c.SMTP.Username,
 			From: c.SMTP.From, To: c.SMTP.To, PasswordSet: c.SMTP.Password != "",
@@ -175,6 +181,8 @@ func applyOffsite(c *config.Config, posted []offsitePost) error {
 		routing = nil
 	}
 	c.Routing = routing
+	// A storage that is gone is dropped from every server folder set too.
+	c.PruneServerFolderStorages()
 	return nil
 }
 
@@ -204,9 +212,10 @@ func (s *Server) handleSetConfig(w http.ResponseWriter, r *http.Request) {
 		Retention *config.Retention `json:"retention"`
 		Anomaly   *config.Anomaly   `json:"anomaly"`
 		// DashboardPassword sets a new dashboard password when non-empty.
-		DashboardPassword string         `json:"dashboard_password"`
-		Alert             *config.Alert  `json:"alert"`
-		Offsite           *[]offsitePost `json:"offsite"`
+		DashboardPassword string                  `json:"dashboard_password"`
+		Alert             *config.Alert           `json:"alert"`
+		Offsite           *[]offsitePost          `json:"offsite"`
+		ServerFolders     *[]config.ServerFolders `json:"server_folders"`
 		SMTP              *struct {
 			Host, Port, Username, From, To, Password string
 		} `json:"smtp"`
@@ -217,6 +226,16 @@ func (s *Server) handleSetConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Retention != nil {
 		if err := req.Retention.Validate(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+	}
+	var folders []config.ServerFolders
+	if req.ServerFolders != nil {
+		folders = cleanFolders(*req.ServerFolders)
+		// Checked against the storages as they are before this save: an id
+		// that the same save removes is dropped by applyOffsite, not rejected.
+		if err := s.cfg.Load().ValidateServerFolders(folders, s.hotHosts()); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
@@ -248,6 +267,9 @@ func (s *Server) handleSetConfig(w http.ResponseWriter, r *http.Request) {
 		if req.Alert != nil {
 			c.Alert = *req.Alert
 		}
+		if req.ServerFolders != nil {
+			c.ServerFolders = folders // before applyOffsite, which prunes removed storages
+		}
 		if req.Offsite != nil {
 			_ = applyOffsite(c, *req.Offsite) // validated above
 		}
@@ -265,6 +287,11 @@ func (s *Server) handleSetConfig(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "saved in memory but failed to persist: " + err.Error()})
 		return
+	}
+	if req.ServerFolders != nil && len(folders) > 0 {
+		// A new set may already have snapshots at the storage (an adopted
+		// repository): show them without waiting for the hourly refresh.
+		go s.sched.RefreshFolders(context.Background())
 	}
 	writeJSON(w, http.StatusOK, s.configView())
 }

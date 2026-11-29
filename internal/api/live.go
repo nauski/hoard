@@ -111,6 +111,10 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing host"})
 		return
 	}
+	// A folder set of this server is not a machine: nothing may report as one.
+	if s.refuseFolderSet(w, req.Host) {
+		return
+	}
 	// A client with its own login must present it (the dashboard password
 	// also works); hosts on the shared repo have nothing to present.
 	if _, own := s.cfg.Load().Clients[req.Host]; own && !s.isClient(r, req.Host) && !s.isAdmin(r) {
@@ -187,6 +191,9 @@ func (s *Server) handleSetClientOffsite(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing host"})
 		return
 	}
+	if s.refuseFolderSet(w, req.Host) {
+		return
+	}
 	if req.Storages != nil {
 		for _, id := range *req.Storages {
 			if _, ok := s.cfg.Load().OffsiteByID(id); !ok {
@@ -241,6 +248,9 @@ func (s *Server) handleSetClientConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing host or settings"})
 		return
 	}
+	if s.refuseFolderSet(w, req.Host) {
+		return
+	}
 	if _, ok := s.cfg.Load().Clients[req.Host]; !ok {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "only clients with their own repository can be managed from here"})
 		return
@@ -275,6 +285,9 @@ func (s *Server) handleClientBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Host == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing host"})
+		return
+	}
+	if s.refuseFolderSet(w, req.Host) {
 		return
 	}
 	s.live.setCommand(req.Host, "backup")
