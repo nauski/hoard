@@ -9,6 +9,8 @@
 const $ = (sel, root) => (root || document).querySelector(sel);
 const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 
+// esc is safe only for text content and QUOTED attribute values ("..." or '...').
+// Never use it for an unquoted attribute, a URL scheme check, script or style text.
 function esc(s) {
   return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
@@ -29,11 +31,11 @@ function html(strings, ...vals) {
 function setHTML(el, r) {
   if (!(r instanceof Raw)) throw new Error("setHTML takes the result of html``");
   el.innerHTML = r.s;
+  el._sig = r.s;
 }
 function setHTMLIfChanged(el, r) {
   if (el._sig === r.s) return;
   setHTML(el, r);
-  el._sig = r.s;
 }
 
 // ---------- server ----------
@@ -49,7 +51,7 @@ async function request(method, path, body) {
   let data = null;
   if (text) { try { data = JSON.parse(text); } catch (e) { data = text; } }
   if (!r.ok) {
-    const err = new Error(data && data.error ? data.error : "the server answered " + r.status);
+    const err = new Error(data && typeof data.error === "string" && data.error ? data.error : "the server answered " + r.status);
     err.status = r.status;
     err.data = data;
     throw err;
@@ -76,19 +78,28 @@ function on(name, fn) {
 function emit(name) {
   (bus[name] || []).slice().forEach(f => { try { f(); } catch (e) { console.error(e); } });
 }
-const S = { status: null, running: [], statusError: "", stats: null };
-async function refreshStatus() {
-  try { S.status = await getJSON("/api/status"); S.statusError = ""; } catch (e) { S.statusError = e.message; }
+const S = { status: null, running: [], statusError: "", statusOK: 0, stats: null }; // statusOK: time of the last good poll
+// once(fn) wraps an async fn so a second call while the first has not settled does nothing.
+function once(fn) {
+  let busy = false;
+  return async (...a) => {
+    if (busy) return;
+    busy = true;
+    try { await fn(...a); } catch (e) { console.error(e); } finally { busy = false; }
+  };
+}
+const refreshStatus = once(async () => {
+  try { S.status = await getJSON("/api/status"); S.statusError = ""; S.statusOK = Date.now(); } catch (e) { S.statusError = e.message || "the server did not answer"; }
   try { S.running = (await getJSON("/api/running")) || []; } catch (e) { /* keep the last list */ }
   if (S.status && S.status.version) {
     $("#ver").textContent = "v" + S.status.version;
     document.title = "hoard v" + S.status.version;
   }
   emit("status");
-}
-async function refreshStats() {
+});
+const refreshStats = once(async () => {
   try { S.stats = await getJSON("/api/stats"); emit("stats"); } catch (e) { /* sizes are optional */ }
-}
+});
 function getConfig() { return getJSON("/api/config"); }
 function whenStatus() {
   if (S.status) return Promise.resolve(S.status);
@@ -342,7 +353,8 @@ class View {
   }
   on(event, fn) { this.cleanups.push(on(event, fn)); }
   every(msec, fn) {
-    const t = setInterval(() => { if (!this.closed) fn(); }, msec);
+    const run = once(() => this.closed ? undefined : fn()); // an async fn is awaited; overlapping ticks are skipped
+    const t = setInterval(() => { if (!this.closed && !document.hidden) run(); }, msec);
     this.cleanups.push(() => clearInterval(t));
   }
   act(name, fn) { this.handlers.act[name] = fn; }
@@ -364,7 +376,7 @@ function route(pattern, fn) {
 function parseHash() {
   let h = location.hash.replace(/^#/, "");
   const old = { overview: "/", browse: "/restore", settings: "/settings/keep" }; // 0.36 bookmarks
-  if (old[h]) { location.replace("#" + old[h]); return null; }
+  if (Object.hasOwn(old, h)) { location.replace("#" + old[h]); return null; }
   if (!h.startsWith("/")) h = "/" + h;
   const q = h.indexOf("?");
   const path = q < 0 ? h : h.slice(0, q);
@@ -401,7 +413,7 @@ function render() {
     return;
   }
   view = new View(el, {}, r.query);
-  markMenu("");
+  markMenu(null); // nothing in the menu is current
   setHTML(el, html`<h1 class="title">Page not found</h1><p class="lead">There is no page at this address. <a href="#/">Go to the overview</a>.</p>`);
 }
 function go(href) {
@@ -433,8 +445,9 @@ function start() {
   render();
   refreshStatus();
   refreshStats();
-  setInterval(refreshStatus, 5000);
-  setInterval(refreshStats, 60000);
+  setInterval(() => { if (!document.hidden) refreshStatus(); }, 5000);
+  setInterval(() => { if (!document.hidden) refreshStats(); }, 60000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshStatus(); });
 }
 // Scripts are at the end of <body>: every page file has registered its routes
 // before DOMContentLoaded fires.

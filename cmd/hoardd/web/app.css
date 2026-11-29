@@ -90,7 +90,7 @@ code, .mono { font-family: var(--font-mono); font-size: 13px; color: var(--fg-mo
   border-bottom: 1px solid var(--line); font-size: 14px; }
 .statusbar:hover { color: var(--fg); }
 .statusbar.sb-run { background: var(--run-bg); color: var(--run-fg); border-bottom-color: var(--run-line); }
-.statusbar.sb-err { color: var(--danger-fg); }
+.statusbar.sb-err { background: var(--bad-bg); color: var(--bad-fg); border-bottom-color: var(--bad-line); }
 .sb-what { font-weight: 600; }
 .sb-bar { flex: 1 1 160px; min-width: 120px; height: 6px; border-radius: 3px; background: var(--bg); overflow: hidden; }
 .sb-fill { display: block; height: 6px; border-radius: 3px; background: var(--accent); }

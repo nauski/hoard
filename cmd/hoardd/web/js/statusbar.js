@@ -5,23 +5,30 @@
 (function () {
   function paint() {
     const el = $("#statusbar"), st = S.status;
+    if (S.statusError) {
+      // the last poll failed: say so, whatever the last good answer was
+      el.className = "statusbar sb-err";
+      setHTMLIfChanged(el, html`${dot("bad")}<span class="sb-text">${"The server is not answering." + (S.statusOK ? " Last heard from it at " + fmtHM(S.statusOK) + "." : "") + " The page keeps trying."}</span>`);
+      return;
+    }
     if (!st) {
-      el.className = "statusbar" + (S.statusError ? " sb-err" : "");
-      setHTMLIfChanged(el, html`<span class="sb-text">${S.statusError ? "The server does not answer (" + S.statusError + "). The page keeps trying." : "Loading…"}</span>`);
+      el.className = "statusbar";
+      setHTMLIfChanged(el, html`<span class="sb-text">Loading…</span>`);
       return;
     }
     const now = runningNow(), waiting = st.waiting || [];
     if (!now.length) {
       el.className = "statusbar";
-      const n = st.next;
-      setHTMLIfChanged(el, html`${dot("idle")}<span class="sb-text">${n ? "Idle. Next: " + jobWords(n.job, "", "due") + " at " + fmtHM(n.at) + "." : "Idle. Nothing is scheduled."}</span>`);
+      const n = st.next, at = n && !isZero(n.at) && !isNaN(ms(n.at)) ? " at " + fmtHM(n.at) : "";
+      setHTMLIfChanged(el, html`${dot("idle")}<span class="sb-text">${n ? "Idle. Next: " + jobWords(n.job, "", "due") + at + "." : "Idle. Nothing is scheduled."}</span>`);
       return;
     }
     const first = now[0], rest = now.slice(1);
-    const meta = first.percent === null ? "" : Math.floor(first.percent) + "%" + (first.secondsLeft ? " · " + fmtDur(first.secondsLeft) + " left" : "");
-    el.className = "statusbar sb-run" + (first.percent === null ? " sb-unknown" : "");
+    const pct = Number.isFinite(first.percent) ? Math.min(100, Math.max(0, first.percent)) : null;
+    const meta = pct === null ? "" : Math.floor(pct) + "%" + (first.secondsLeft ? " · " + fmtDur(first.secondsLeft) + " left" : "");
+    el.className = "statusbar sb-run" + (pct === null ? " sb-unknown" : "");
     setHTMLIfChanged(el, html`${dot("run")}<span class="sb-what">${first.words}</span>
-      <span class="sb-bar" role="img" aria-label="${meta || "progress not known yet"}"><span class="sb-fill" style="width:${first.percent === null ? 100 : Math.max(2, first.percent)}%"></span></span>
+      <span class="sb-bar" role="img" aria-label="${meta || "progress not known yet"}"><span class="sb-fill" style="width:${pct === null ? 100 : Math.max(2, pct)}%"></span></span>
       ${meta ? html`<span class="chip sb-chip">${meta}</span>` : ""}
       ${rest.length ? html`<span class="sb-also">also: ${rest.map(r => r.words).join(", ")}</span>` : ""}
       ${waiting.length ? html`<span class="sb-then">then: ${waiting.map(w => jobWords(w.job, "", "due")).join(", ")}</span>` : ""}
