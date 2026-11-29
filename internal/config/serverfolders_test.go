@@ -257,3 +257,50 @@ func TestValidateServerFoldersRejectsSymlinkedFolder(t *testing.T) {
 		t.Fatalf("a link in the middle of the path was refused: %v", err)
 	}
 }
+
+// outsideFixture builds <root>/{escape,dangling-out,dangling-in,a,b,real} and an outside dir.
+func outsideFixture(t *testing.T) (root, outside string) {
+	t.Helper()
+	root, outside = t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "existing-file"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(outside, "existing-dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "real"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for l, target := range map[string]string{
+		"escape":       outside,
+		"dangling-out": filepath.Join(outside, "gone"),
+		"dangling-in":  filepath.Join(root, "gone"),
+		"a":            filepath.Join(root, "b"),
+		"b":            outside,
+	} {
+		if err := os.Symlink(target, filepath.Join(root, l)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root, outside
+}
+
+func TestOutsideRootViaSymlinksIsOneAnswer(t *testing.T) {
+	root, _ := outsideFixture(t)
+	for _, rel := range []string{"escape", "escape/existing-file", "escape/existing-dir", "escape/missing", "escape/missing/deeper",
+		"dangling-out", "dangling-out/x", "a", "a/missing"} {
+		p := filepath.Join(root, rel)
+		if _, err := ResolveInRoot(root, p); err != ErrOutsideRoot {
+			t.Errorf("ResolveInRoot %s = %v, want ErrOutsideRoot", rel, err)
+		}
+		if err := CheckFolder(root, p); err != ErrOutsideRoot {
+			t.Errorf("CheckFolder %s = %v, want ErrOutsideRoot", rel, err)
+		}
+	}
+	if err := CheckFolder(root, filepath.Join(root, "dangling-in")); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("dangling link inside: %v", err)
+	}
+	if err := CheckFolder(root, filepath.Join(root, "real", "missing")); err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Errorf("missing inside: %v", err)
+	}
+}

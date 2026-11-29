@@ -85,6 +85,30 @@ func gate(root, p string) (cp, rr string, err error) {
 	return cp, rr, nil
 }
 
+// leavesRoot reports whether p, which could not be resolved, leads outside the
+// resolved root rr: the deepest ancestor that resolves decides, and a link that
+// cannot be resolved (dangling, loop) is judged by where it points.
+func leavesRoot(rr, p string, depth int) bool {
+	for a := p; ; a = filepath.Dir(a) {
+		if rp, err := filepath.EvalSymlinks(a); err == nil {
+			return !inside(rr, rp)
+		}
+		if fi, err := os.Lstat(a); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			t, err := os.Readlink(a)
+			if err != nil || depth >= 40 {
+				return true
+			}
+			if !filepath.IsAbs(t) {
+				t = filepath.Join(filepath.Dir(a), t)
+			}
+			return leavesRoot(rr, filepath.Clean(t), depth+1)
+		}
+		if a == filepath.Dir(a) {
+			return true
+		}
+	}
+}
+
 // ResolveInRoot returns p with its symlinks resolved when p is an existing
 // directory inside root (root itself counts). Containment is decided on the
 // cleaned path first, without touching it; then again on the resolved path, so
@@ -96,6 +120,9 @@ func ResolveInRoot(root, p string) (string, error) {
 	}
 	rp, err := filepath.EvalSymlinks(cp)
 	if err != nil {
+		if leavesRoot(rr, cp, 0) {
+			return "", ErrOutsideRoot
+		}
 		return "", fmt.Errorf("folder %q does not exist", p)
 	}
 	if !inside(rr, rp) {
@@ -118,7 +145,7 @@ func CheckFolder(root, p string) error {
 		return err
 	}
 	if fi, err := os.Lstat(cp); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		if rp, err := filepath.EvalSymlinks(cp); err == nil && !inside(rr, rp) {
+		if leavesRoot(rr, cp, 0) {
 			return ErrOutsideRoot
 		}
 		return fmt.Errorf("folder %q is a symbolic link; select the folder it points to instead", p)

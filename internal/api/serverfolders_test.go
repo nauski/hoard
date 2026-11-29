@@ -465,3 +465,54 @@ func TestCheckAndBrowseDoNotRevealWhatLiesOutsideTheRoot(t *testing.T) {
 		t.Errorf("inside link: %s", w.Body)
 	}
 }
+
+// A link inside the root that leads out must answer like any outside path,
+// whether or not its target, or what lies below it, exists.
+func TestSymlinksOutOfTheRootAreIndistinguishable(t *testing.T) {
+	srv, _, _, root := folderServer(t)
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "existing-file"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(outside, "existing-dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "real"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for l, target := range map[string]string{
+		"esc":          outside,
+		"dangling-out": filepath.Join(outside, "gone"),
+		"dangling-in":  filepath.Join(root, "gone"),
+		"a":            filepath.Join(root, "b"),
+		"b":            outside,
+	} {
+		if err := os.Symlink(target, filepath.Join(root, l)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	answer := func(rel string) (string, string, string) {
+		p := url.QueryEscape(filepath.Join(root, rel))
+		w := getReq(srv.handleServerCheck, "/api/server/check?path="+p)
+		var got struct{ Error string }
+		_ = json.Unmarshal(w.Body.Bytes(), &got)
+		bw := getReq(srv.handleServerBrowse, "/api/server/browse?dir="+p)
+		return strconv.Itoa(w.Code) + got.Error, strconv.Itoa(bw.Code) + bw.Body.String(), got.Error
+	}
+	wantC, wantB, msg := answer("esc")
+	if !strings.Contains(msg, "outside the source root") {
+		t.Fatalf("esc: %q", msg)
+	}
+	for _, rel := range []string{"esc/existing-file", "esc/existing-dir", "esc/missing", "esc/missing/deeper", "dangling-out", "dangling-out/x", "a", "a/missing"} {
+		c, b, _ := answer(rel)
+		if c != wantC || b != wantB {
+			t.Errorf("%s: check %q browse %q, want %q / %q", rel, c, b, wantC, wantB)
+		}
+	}
+	if _, _, m := answer("dangling-in"); !strings.Contains(m, "symbolic link") {
+		t.Errorf("dangling-in: %q", m)
+	}
+	if _, _, m := answer("real/missing"); !strings.Contains(m, "does not exist") {
+		t.Errorf("real/missing: %q", m)
+	}
+}
