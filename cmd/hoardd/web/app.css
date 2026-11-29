@@ -191,7 +191,7 @@ a.tile:hover { background: var(--hover); color: var(--fg); }
 .field textarea { min-height: 88px; resize: vertical; }
 .field select { font-family: var(--font-text); }
 .check { display: flex; align-items: flex-start; gap: 10px; font-size: 14px; color: var(--fg); min-height: 44px; padding-top: 10px; cursor: pointer; }
-.check input { width: 18px; height: 18px; margin: 2px 0 0; flex: none; accent-color: var(--accent); }
+.check input { width: 18px; height: 18px; min-height: 0; margin: 2px 0 0; flex: none; accent-color: var(--accent); }
 .check.locked { color: var(--muted); cursor: default; }
 .msg { font-size: 14px; color: var(--muted); }
 .msg:empty { display: none; }
