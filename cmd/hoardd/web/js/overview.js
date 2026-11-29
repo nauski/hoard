@@ -147,7 +147,7 @@
     });
     const s = cfg.schedule || {};
     if (isHHMM(s.mirror)) add(s.mirror, "Machines go offsite", "away");
-    if (isHHMM(s.check)) add(s.check, "Integrity check" + (s.check_weekday === null || s.check_weekday === undefined ? "" : " (" + DAYS[s.check_weekday] + "s)"), "away");
+    if (isHHMM(s.check)) add(s.check, "Integrity check" + (s.check_weekday === null || s.check_weekday === undefined ? "" : " (" + DAYS[s.check_weekday] + "s)"), "here");
     if (isHHMM(s.verify)) add(s.verify, "Test restore", "here");
     (cfg.server_folders || []).forEach(f => { if ((f.storages || []).length && isHHMM(f.schedule)) add(f.schedule, f.name + " goes offsite", "away"); });
     if (!ev.length) return html`<div class="night"><p class="empty">No job has a time yet. Set the times under <a href="#/settings/schedule">Nightly schedule</a> and on each machine's page.</p></div>`;

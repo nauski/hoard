@@ -8,7 +8,7 @@
     if (S.statusError) {
       // the last poll failed: say so, whatever the last good answer was
       el.className = "statusbar sb-err";
-      setHTMLIfChanged(el, html`${dot("bad")}<span class="sb-text">${"The server is not answering." + (S.statusOK ? " Last heard from it at " + fmtHM(S.statusOK) + "." : "") + " The page keeps trying."}</span>`);
+      setHTMLIfChanged(el, html`${dot("bad")}<span class="sb-text">${S.statusAlive ? "The server answered with an error: " + S.statusError + ". The page keeps trying." : "The server is not answering." + (S.statusOK ? " Last heard from it at " + fmtHM(S.statusOK) + "." : "") + " The page keeps trying."}</span>`);
       return;
     }
     if (!st) {

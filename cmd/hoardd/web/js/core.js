@@ -39,14 +39,25 @@ function setHTMLIfChanged(el, r) {
 }
 
 // ---------- server ----------
-async function request(method, path, body) {
-  const opts = { method, headers: {} };
+// extra (optional): fetch options to merge, plus timeout in ms (default 15000, 0 = none).
+async function request(method, path, body, extra) {
+  const { timeout, ...more } = extra || {};
+  const opts = { ...more, method, headers: { ...more.headers } };
+  const limit = timeout === undefined ? 15000 : timeout;
+  if (limit > 0 && typeof AbortSignal.timeout === "function") {
+    const t = AbortSignal.timeout(limit);
+    opts.signal = !more.signal ? t : typeof AbortSignal.any === "function" ? AbortSignal.any([more.signal, t]) : more.signal;
+  }
   if (body !== undefined) {
     opts.headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);
   }
   let r;
-  try { r = await fetch(path, opts); } catch (e) { throw new Error("the server did not answer"); }
+  try { r = await fetch(path, opts); } catch (e) {
+    const err = new Error(e && e.name === "TimeoutError" ? "the server did not answer in time" : "the server did not answer");
+    err.network = true; // no answer at all, as opposed to an HTTP error answer
+    throw err;
+  }
   const text = await r.text();
   let data = null;
   if (text) { try { data = JSON.parse(text); } catch (e) { data = text; } }
@@ -78,7 +89,8 @@ function on(name, fn) {
 function emit(name) {
   (bus[name] || []).slice().forEach(f => { try { f(); } catch (e) { console.error(e); } });
 }
-const S = { status: null, running: [], statusError: "", statusOK: 0, stats: null }; // statusOK: time of the last good poll
+// statusOK: time of the last good poll; statusAlive: the last failure was an HTTP error answer, so the server is up
+const S = { status: null, running: [], statusError: "", statusAlive: false, statusOK: 0, stats: null };
 // once(fn) wraps an async fn so a second call while the first has not settled does nothing.
 function once(fn) {
   let busy = false;
@@ -89,7 +101,7 @@ function once(fn) {
   };
 }
 const refreshStatus = once(async () => {
-  try { S.status = await getJSON("/api/status"); S.statusError = ""; S.statusOK = Date.now(); } catch (e) { S.statusError = e.message || "the server did not answer"; }
+  try { S.status = await getJSON("/api/status"); S.statusError = ""; S.statusAlive = false; S.statusOK = Date.now(); } catch (e) { S.statusError = e.message || "the server did not answer"; S.statusAlive = !e.network && e.status !== undefined; }
   try { S.running = (await getJSON("/api/running")) || []; } catch (e) { /* keep the last list */ }
   if (S.status && S.status.version) {
     $("#ver").textContent = "v" + S.status.version;
@@ -356,6 +368,7 @@ class View {
     const run = once(() => this.closed ? undefined : fn()); // an async fn is awaited; overlapping ticks are skipped
     const t = setInterval(() => { if (!this.closed && !document.hidden) run(); }, msec);
     this.cleanups.push(() => clearInterval(t));
+    this.on("visible", run); // the tab came back: do not wait for the next tick
   }
   act(name, fn) { this.handlers.act[name] = fn; }
   change(name, fn) { this.handlers.change[name] = fn; }
@@ -447,7 +460,12 @@ function start() {
   refreshStats();
   setInterval(() => { if (!document.hidden) refreshStatus(); }, 5000);
   setInterval(() => { if (!document.hidden) refreshStats(); }, 60000);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshStatus(); });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    refreshStatus();
+    refreshStats();
+    emit("visible");
+  });
 }
 // Scripts are at the end of <body>: every page file has registered its routes
 // before DOMContentLoaded fires.
