@@ -9,6 +9,7 @@
   route("/folders/:name", v => renderSet(v, v.params.name));
 
   const NO_ROOT = "No source root is configured, so no folders can be chosen. Set HOARD_SOURCE_ROOT on the server to the folder that holds them (in the container usually /sources, with each folder mounted read-only below it) and restart hoard. The README section \"Backing up the server's own folders\" shows how.";
+  const why = e => e.network ? "the server did not answer" : e.message;
   const below = (p, parent) => p !== parent && p.startsWith(parent.replace(/\/+$/, "") + "/");
 
   function side(st, current, root) {
@@ -63,7 +64,7 @@
     }
     const isNew = !saved;
     let sel = saved ? saved.paths.slice() : [];
-    let snaps = null;
+    let snaps = [], snapsState = "loading", snapsErr = "", keepEditing = false;
 
     setHTML(v.el, html`<div class="split"><div id="fSide"></div><div class="page">
       <header class="page-head" id="fHead"></header>
@@ -80,7 +81,9 @@
       const c = row();
       setHTMLIfChanged($("#fSide"), side(S.status, name, root));
       setHTMLIfChanged($("#fHead"), html`<div><h1 class="title">${isNew ? "New folder set" : name}</h1><p class="lead">${isNew ? "Save the folder set first; then it can be backed up." : sentence(c)}</p></div>
-        ${isNew ? "" : html`<div class="actions"><button class="btn pri" data-act="backup">Back up now</button><a class="btn" href="${link("restore", name)}">Restore files</a></div>`}`);
+        ${isNew ? "" : html`<div class="actions"><button class="btn pri" data-act="backup">Back up now</button><a class="btn" href="${link("restore", name)}">Restore files</a><span class="msg backmsg" role="status"></span></div>`}`);
+      const ids = (S.status.offsite || []).map(o => o.id).join(",");
+      if (ids !== storeSig) syncStores(ids);
       if (isNew) return;
       setHTMLIfChanged($("#fAttention"), html`${attention(c)}`);
       setHTMLIfChanged($("#fWhere"), whereView(c));
@@ -89,21 +92,21 @@
     function attention(c) {
       const out = [], a = c.anomaly, st = S.status;
       if (a) {
-        const lock = /lock/i.test(a.hold_error || "");
+        const lock = /\block(ed)?\b/i.test(a.hold_error || "");
         out.push(html`<section class="attention" aria-label="Needs a look"><h2>${fmtNum(a.files_before - a.files_after)} files disappeared between two backups</h2>
           <p>The backup before had ${fmtNum(a.files_before)} files; the one of ${fmtWhen(a.at)} had ${fmtNum(a.files_after)}${a.storage ? " (found on " + storageLabel(a.storage) + ")" : ""}. That is usually a dataset that was not mounted or a changed exclude list. ${a.held ? "The earlier backup is being kept until you decide." : "The earlier backup is not protected yet; hoard keeps trying."}</p>
           ${!a.held && a.hold_error ? html`<p><strong>Blocked:</strong> ${lock ? "the earlier backup could not be marked as kept, because the storage is locked by a job that never finished." : "the earlier backup could not be marked as kept:"} <span class="mono">${a.hold_error}</span></p>` : ""}
           <div class="actions"><a class="btn warn" href="${withQuery(link("restore", name, a.new_id), { compare: a.prev_id })}">See what disappeared</a>
             ${lock ? html`<button class="btn warn" data-act="unlock">Clear the stale lock</button>` : ""}
             <button class="btn warn ghost" data-act="dismiss">It was intended, dismiss</button></div>
-          <p class="msg" id="anMsg"></p></section>`);
+          <p class="msg" id="anMsg"></p><div id="anAsk"></div></section>`);
       }
       failedStorages(c, st).forEach(id => {
         const j = st.jobs["server-backup:" + name + "@" + id], n = ((st.outcomes || {})["server-backup:" + name + "@" + id] || {}).consecutive_failures || 1;
         out.push(html`<section class="attention bad"><h2>It could not go offsite to ${storageLabel(id)}${n > 1 ? ", " + n + " times in a row" : ""}</h2>
-          <p class="mono">${j.message}</p>
+          ${j.message ? html`<p class="mono">${j.message}</p>` : html`<p>It failed without a message; <a href="#/activity">see its log under Activity</a>.</p>`}
           <p>${/no files found/i.test(j.message || "") ? "Nothing was backed up, so the empty backup was removed; the earlier backups are untouched. " : ""}The usual cause is a folder that is not mounted (a dataset that is empty or missing here), a folder outside the source root, a folder that became a link, or a storage that cannot be reached. Check the folders below and the mounts on this server, then press Back up now.</p>
-          <div class="actions"><button class="btn warn" data-act="backup">Back up now</button></div></section>`);
+          <div class="actions"><button class="btn warn" data-act="backup">Back up now</button><span class="msg backmsg" role="status"></span></div></section>`);
       });
       if (c.stale) out.push(html`<section class="attention bad"><h2>Overdue</h2><p>The last backup was ${fmtAgo(c.last_snapshot)}; the limit is ${limitText()}. Check its runs under <a href="#/activity">Activity</a>.</p></section>`);
       if (!(c.offsite || []).length) out.push(html`<section class="attention"><h2>Off</h2><p>No offsite storage is ticked for this folder set, so it is not backed up. Tick one below and save.</p></section>`);
@@ -119,7 +122,7 @@
         ${(c.offsite || []).map(id => {
           const j = (st.jobs || {})["server-backup:" + name + "@" + id];
           const state = !j ? "idle" : !j.ok ? "bad" : /warning:/.test(j.message || "") ? "warn" : "ok";
-          const text = !j ? "not run yet" : !j.ok ? "failed: " + j.message : "backed up " + fmtWhen(j.ended_at) + ((j.message || "").match(/warning: (.*)$/) ? " · " + j.message.match(/warning: (.*)$/)[1] : "");
+          const text = !j ? "not run yet" : !j.ok ? "failed: " + (j.message || "it failed without a message; see its log") : "backed up " + fmtWhen(j.ended_at) + ((j.message || "").match(/warning: (.*)$/) ? " · " + j.message.match(/warning: (.*)$/)[1] : "");
           return html`<div class="row">${dot(state)}<span class="grow">${storageLabel(id)}</span><span class="meta">${text}</span></div>`;
         })}
         ${(c.offsite || []).length ? "" : html`<p class="hint">No storage is ticked.</p>`}
@@ -129,7 +132,6 @@
     // ----- the edit form -----
     function editView() {
       const f = saved || { name: "", paths: [], excludes: [], schedule: "", storages: [] };
-      const stores = cfg.offsite || [];
       return html`<div class="cap">Folders, time and storages</div><div class="form"><div class="fields">
         ${isNew ? html`<label class="field">Name (a–z, 0–9 and -; it cannot be changed later)<input id="fsName" placeholder="e.g. truenas" autocomplete="off"></label>`
           : html`<div class="field">Name (fixed after the first save)<div class="mono">${f.name}</div></div>`}
@@ -142,12 +144,23 @@
         <div class="rows" id="fsPaths"></div>
         ${root ? html`<span class="hint">Or browse this server's folders (tick to choose; a chosen folder includes everything below it)</span><div class="tree" id="fsTree"></div>` : ""}</div>
         <label class="field wide">Excludes (one pattern per line)<textarea id="fsEx">${(f.excludes || []).join("\n")}</textarea></label>
-        <div class="field wide"><span>Offsite storages (none ticked = the set is off)</span>
-          ${stores.length ? stores.map(o => html`<label class="check"><input type="checkbox" class="fsStore" data-id="${o.id}"${(f.storages || []).includes(o.id) ? raw(" checked") : ""}> ${o.label}</label>`)
-            : html`<p class="hint">No offsite storage exists yet. <a href="#/storage/new">Add one</a>.</p>`}</div>
+        <div class="field wide"><span>Offsite storages (none ticked = the set is off)</span><div id="fsStores">${storesView(f.storages || [])}</div></div>
         </div>
         <div class="actions"><button class="btn pri" data-act="save">Save</button>${isNew ? "" : html`<button class="btn danger" data-act="remove">Remove</button>`}</div>
-        <p class="msg" id="fsSaveMsg"></p></div>`;
+        <div id="fsAsk"></div><p class="msg" id="fsSaveMsg"></p></div>`;
+    }
+    function storesView(ticked) {
+      const stores = cfg.offsite || [];
+      return stores.length ? stores.map(o => html`<label class="check"><input type="checkbox" class="fsStore" data-id="${o.id}"${ticked.includes(o.id) ? raw(" checked") : ""}> ${o.label}</label>`)
+        : html`<p class="hint">No offsite storage exists yet. <a href="#/storage/new">Add one</a>.</p>`;
+    }
+    // A storage added or removed elsewhere since the page loaded: re-read the config and repaint the boxes, keeping the ticks.
+    let storeSig = ((S.status && S.status.offsite) || []).map(o => o.id).join(",");
+    async function syncStores(ids) {
+      storeSig = ids;
+      try { cfg = await getConfig(); } catch (e) { storeSig = ""; return; }
+      if (v.closed || !$("#fsStores")) return;
+      setHTML($("#fsStores"), storesView($$(".fsStore").filter(x => x.checked).map(x => x.dataset.id)));
     }
     function paintPaths() {
       setHTML($("#fsPaths"), sel.length ? html`${sel.map(p => html`<div class="row"><span class="grow mono">${p}</span><button class="btn small" data-act="unpick" data-path="${p}">Remove</button></div>`)}`
@@ -188,15 +201,21 @@
       node.append(rowEl, kids);
       return node;
     }
+    // The "loaded" mark is set only on success, so a failed listing can be tried again.
     async function loadDir(box, dir) {
+      if (box.dataset.busy) return;
+      box.dataset.busy = "1";
       box.textContent = "Loading…";
       try {
         const j = await getJSON(qs("/api/server/browse", { dir }), { timeout: 0 });
         box.textContent = "";
+        box.dataset.loaded = "1";
         if (!(j.dirs || []).length) { box.textContent = "No folders inside."; return; }
         j.dirs.forEach(d => box.appendChild(treeNode(d)));
         syncTree();
-      } catch (e) { box.textContent = e.message; }
+      } catch (e) {
+        if (!v.closed) setHTML(box, html`<p class="msg err">The folders inside could not be listed: ${why(e)}.</p><button type="button" class="btn small" data-act="retry-dir">Try again</button>`);
+      } finally { delete box.dataset.busy; }
     }
     function syncTree() {
       $$("#fsTree .tree-node").forEach(node => {
@@ -212,44 +231,70 @@
         schedule: $("#fsTime").value, storages: $$(".fsStore").filter(x => x.checked).map(x => x.dataset.id) };
     }
     const dirty = () => isNew || JSON.stringify(formSet()) !== JSON.stringify({ name: saved.name, paths: saved.paths, excludes: saved.excludes || [], schedule: saved.schedule || "", storages: saved.storages || [] });
+    // change(list) returns the new list, or null when nothing is to be posted.
     async function postSets(change) {
       const fresh = await getConfig();
       const list = change(fresh.server_folders || []);
-      return postJSON("/api/config", { server_folders: list });
+      if (!list) return false;
+      await postJSON("/api/config", { server_folders: list });
+      return true;
     }
-    async function save() {
+    let saving = false;
+    async function save(asNew) {
       const f = formSet(), m = $("#fsSaveMsg");
+      if (saving) return false;
       if (!f.name) { say(m, "Give the folder set a name first.", "err"); return false; }
       if (!f.paths.length) { say(m, "Choose at least one folder first.", "err"); return false; }
+      saving = true;
       try {
-        await postSets(list => isNew ? list.concat([f]) : list.map(x => x.name === f.name ? f : x));
+        const done = await postSets(list => isNew || asNew ? list.concat([f]) : list.some(x => x.name === f.name) ? list.map(x => x.name === f.name ? f : x) : null);
+        if (!done) {
+          say(m, "", "err");
+          setHTML(m, html`This folder set was removed in the meantime. Nothing was saved. <button class="btn small" data-act="save-new">Save it as a new set</button> <a class="btn small" href="#/folders">Back to the list</a>`);
+          return false;
+        }
       } catch (e) { say(m, "Not saved: " + e.message, "err"); return false; }
+      finally { saving = false; }
       await refreshStatus();
-      if (isNew) { go(link("folders", f.name)); return true; }
+      if (isNew || asNew) { go(link("folders", f.name)); return true; }
       say(m, "Saved.", "ok");
       saved.paths = f.paths; saved.excludes = f.excludes; saved.schedule = f.schedule; saved.storages = f.storages;
+      try { cfg = await getConfig(); } catch (e) { /* the cards keep the last values */ }
+      if (!v.closed) { paintLive(); setHTML($("#fWhen"), whenView()); }
       return true;
     }
 
     v.act("save", () => save());
+    v.act("save-new", () => save(true));
     v.act("remove", async () => {
-      if (!confirm('Remove the folder set "' + name + '" from hoard? Its backups on the storages are not deleted.')) return;
+      const where = (saved.storages || []).map(storageLabel);
+      const yes = await askConfirm($("#fsAsk"), { yes: "Remove it", danger: true,
+        text: 'Remove the folder set "' + name + '" from hoard? ' + (where.length ? "The backups already offsite are not deleted; they stay on " + listWords(where) + "." : "Its backups are not deleted.") });
+      setHTML($("#fsAsk"), html``);
+      if (!yes) return;
       try { await postSets(list => list.filter(x => x.name !== name)); await refreshStatus(); go("#/folders"); }
       catch (e) { say($("#fsSaveMsg"), "Not removed: " + e.message, "err"); }
     });
-    v.act("backup", async () => {
-      if (dirty() && !(await save())) return;
+    let starting = false;
+    v.act("backup", async el => {
+      const m = el.closest(".actions").querySelector(".backmsg"), f = formSet();
+      if (starting) return;
+      if (!f.storages.length) { say(m, "No offsite storage is ticked for this folder set, so it is not backed up. Tick one below and save.", "err"); return; }
+      if (dirty()) { say(m, "Save your changes first.", "err"); return; }
+      say(m, "");
+      starting = true;
       try { await postJSON(qs("/api/actions/server-backup", { name })); go("#/activity"); }
       catch (e) { say($("#fMsg"), e.status === 409 ? "Another job is running (" + e.message + "). Try again when it has finished; the status bar shows it." : "Not started: " + e.message, "err"); }
+      finally { starting = false; }
     });
     let pasting = false;
     v.act("paste", async () => {
       const box = $("#fsPaste"), msg = $("#fsPasteMsg");
-      if (pasting) { say(msg, "Still checking the folders you pasted…"); return; }
-      const want = Array.from(new Set(lines(box.value))), bad = [];
+      if (pasting) return;
+      const want = Array.from(new Set(lines(box.value))), bad = [], seen = new Set(), found = [], before = sel.slice();
+      let down = "";
       if (!want.length) { say(msg, "Paste a path first.", "err"); return; }
       pasting = true;
-      let added = 0;
       try {
         for (let i = 0; i < want.length; i++) {
           if (v.closed) return;
@@ -257,27 +302,39 @@
           const p = want[i];
           try {
             const r = await getJSON(qs("/api/server/check", { path: p }), { timeout: 0 });
-            if (r.ok) { if (addPath(r.path)) added++; } else bad.push({ p, why: r.error });
-          } catch (e) { bad.push({ p, why: e.message }); }
+            if (r.ok) { addPath(r.path); found.push(r.path); seen.add(p); } else { bad.push({ p, why: r.error }); seen.add(p); }
+          } catch (e) {
+            if (e.network) { down = why(e); break; } // the lines not checked yet stay in the field
+            bad.push({ p, why: e.message }); seen.add(p);
+          }
         }
       } finally { pasting = false; }
-      box.value = bad.map(b => b.p).join("\n");
+      // keep what was typed meanwhile: remove only the lines that were accepted
+      const okSet = new Set(want.filter(p => seen.has(p) && !bad.some(b => b.p === p)));
+      box.value = box.value.split("\n").filter(l => !okSet.has(l.trim())).join("\n");
       paintPaths();
-      const ok = added ? "Added " + plural(added, "folder", "folders") + (want.length - bad.length > added ? "; the others were already covered" : "") + "." : (bad.length ? "" : "Already covered by the folders chosen.");
-      setHTML(msg, html`${ok ? html`<p class="msg ok">${ok}</p>` : ""}${bad.length ? html`<p class="msg err">${plural(bad.length, "line was", "lines were")} not added and ${bad.length === 1 ? "stays" : "stay"} in the field:</p>
+      const uniq = Array.from(new Set(found)), added = uniq.filter(p => sel.includes(p) && !before.includes(p)).length, covered = uniq.length - added;
+      const ok = added ? "Added " + plural(added, "folder", "folders") + (covered ? "; " + covered + (covered === 1 ? " was already covered by its parent folder" : " were already covered by their parent folders") : "") + "."
+        : (uniq.length ? "Already covered by the folders chosen." : "");
+      setHTML(msg, html`${ok ? html`<p class="msg ok">${ok}</p>` : ""}${down ? html`<p class="msg err">The folders could not be checked: ${down}. ${plural(want.length - seen.size, "line was", "lines were")} not checked and ${want.length - seen.size === 1 ? "stays" : "stay"} in the field.</p>` : ""}${bad.length ? html`<p class="msg err">${plural(bad.length, "line was", "lines were")} not added and ${bad.length === 1 ? "stays" : "stay"} in the field:</p>
         <ul>${bad.map(b => html`<li><span class="mono">${b.p}</span>: ${b.why}</li>`)}</ul>` : ""}`);
     });
     // Enter adds what is in the field; Shift+Enter starts a new line (paste also keeps its line breaks).
     v.enter("paste", (el, e) => {
+      if (e.isComposing) return;
       if (!e.shiftKey) { $("[data-act=paste]").click(); return; }
       el.setRangeText("\n", el.selectionStart, el.selectionEnd, "end");
+    });
+    v.act("retry-dir", el => {
+      const kids = el.parentElement, node = kids.closest(".tree-node");
+      loadDir(kids, node ? node.dataset.path : root);
     });
     v.act("unpick", el => { sel = sel.filter(p => p !== el.dataset.path); paintPaths(); });
     v.act("open", el => {
       const node = el.closest(".tree-node"), kids = node.querySelector(".tree-kids");
       kids.hidden = !kids.hidden;
       el.textContent = kids.hidden ? "▸" : "▾";
-      if (!kids.hidden && !kids.dataset.loaded) { kids.dataset.loaded = "1"; loadDir(kids, node.dataset.path); }
+      if (!kids.hidden && !kids.dataset.loaded) loadDir(kids, node.dataset.path);
     });
     v.change("pick", el => {
       const p = el.closest(".tree-node").dataset.path;
@@ -292,7 +349,12 @@
     });
     v.act("dismiss", async () => {
       const c = row(), a = c.anomaly || {};
-      if (a.storage && a.held && a.storage !== c.storage && !confirm("The kept backup " + a.prev_id + " is on " + storageLabel(a.storage) + ". After dismissing, Restore files shows this folder set on its first storage again, so it can no longer be released from here.\n\nRelease it first (See what disappeared, then Release) unless you want to keep it. Dismiss anyway?")) return;
+      if (a.storage && a.held && a.storage !== c.storage) {
+        const yes = await askConfirm($("#anAsk"), { yes: "Dismiss anyway",
+          text: html`The kept backup ${a.prev_id} is on ${storageLabel(a.storage)}. After dismissing, Restore files shows this folder set on its first storage again, so it can no longer be released from here.<br><br>Release it first (See what disappeared, then Release) unless you want to keep it. Dismiss anyway?` });
+        setHTML($("#anAsk"), html``);
+        if (!yes) return;
+      }
       try { await postJSON("/api/anomaly/dismiss", { host: name }, { timeout: 0 }); await refreshStatus(); }
       catch (e) { say($("#anMsg"), "Not dismissed: " + e.message, "err"); }
     });
@@ -309,7 +371,8 @@
       const own = (cfg.retention.hosts || {})[name], r = own || cfg.retention;
       const list = (snaps || []).slice(0, 5);
       const head = html`<div class="cap">Recent backups</div>
-        ${snaps === null ? html`<p class="msg err">The backups could not be listed from the storage. Reload the page to try again.</p>`
+        ${snapsState === "loading" ? html`<p class="empty">Loading the backups…</p>`
+          : snapsState === "failed" ? html`<p class="msg err">The backups could not be listed: ${snapsErr}.</p><button class="btn small" data-act="retry-snaps">Try again</button>`
           : list.length ? html`<div class="rows">${list.map(s => html`<div class="row"><span class="grow">${fmtWhen(s.time)}</span><span class="meta">${s.summary ? plural(s.summary.total_files_processed, "file", "files") : ""}</span><span class="meta">${s.summary ? fmtBytes(s.summary.data_added) + " new" : ""}</span>${(s.tags || []).some(t => t === "hold" || t === "pin") ? html`<span class="chip">kept</span>` : ""}<a href="${link("restore", name, s.short_id)}">Browse</a></div>`)}</div><a href="${link("restore", name)}">All backups →</a>`
           : html`<p class="empty">No backup yet.</p>`}
         <div class="note"><strong>Not covered:</strong> everything on this server outside these folders is not backed up.</div>`;
@@ -326,10 +389,19 @@
       if (rule) hosts[name] = rule; else delete hosts[name];
       await postJSON("/api/config", { retention: Object.assign({}, fresh.retention, { hosts }) });
       cfg = await getConfig();
-      setHTML($("#fRecent"), recentView(false));
+      keepEditing = false;
+      paintRecent();
     }
-    v.act("edit-keep", () => setHTML($("#fRecent"), recentView(true)));
-    v.act("cancel-edit", () => setHTML($("#fRecent"), recentView(false)));
+    const paintRecent = () => setHTML($("#fRecent"), recentView(keepEditing));
+    v.act("edit-keep", () => { keepEditing = true; paintRecent(); });
+    v.act("cancel-edit", () => { keepEditing = false; paintRecent(); });
+    async function loadSnaps() {
+      snapsState = "loading"; paintRecent();
+      try { snaps = ((await getJSON(qs("/api/snapshots", { host: name }), { timeout: 0 })) || []).filter(s => s.hostname === name).sort((a, b) => ms(b.time) - ms(a.time)); snapsState = "ok"; }
+      catch (e) { snapsState = "failed"; snapsErr = why(e); }
+      if (!v.closed) paintRecent();
+    }
+    v.act("retry-snaps", () => loadSnaps());
     v.act("save-keep", async () => {
       try { await saveKeep({ keep_last: num("kLast"), keep_hourly: num("kHourly"), keep_daily: num("kDaily"), keep_weekly: num("kWeekly"), keep_monthly: num("kMonthly"), keep_yearly: num("kYearly"), keep_within: $("#kWithin").value.trim() }); say($("#fMsg"), "Saved. The rules apply at its next run.", "ok"); }
       catch (e) { say($("#keepMsg"), "Not saved: " + e.message, "err"); }
@@ -356,10 +428,7 @@
     paintLive();
     if (!isNew) {
       setHTML($("#fWhen"), whenView());
-      setHTML($("#fRecent"), recentView(false));
-      try { snaps = ((await getJSON(qs("/api/snapshots", { host: name }), { timeout: 0 })) || []).filter(s => s.hostname === name).sort((a, b) => ms(b.time) - ms(a.time)); }
-      catch (e) { snaps = null; }
-      if (!v.closed) setHTML($("#fRecent"), recentView(false));
+      loadSnaps();
     }
   }
 })();
