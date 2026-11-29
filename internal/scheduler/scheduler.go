@@ -256,12 +256,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 			// again.
 			if due := dueServerFolders(s.cfg.Load(), hhmm); len(due) > 0 {
 				lastFired = stamp
-				queued := s.queue(due, now.Truncate(time.Minute))
-				go func() {
-					for _, name := range queued {
-						s.runServerBackup(ctx, name)
-					}
-				}()
+				s.startQueued(ctx, due, now.Truncate(time.Minute))
 			}
 		}
 	}
@@ -887,7 +882,7 @@ func (s *Scheduler) missed(job string) {
 		s.store.RecordJob(state.JobResult{Job: job, Target: t, StartedAt: now, EndedAt: now, Message: msg})
 	}
 	title := map[string]string{"mirror": "mirror failed", "check": "integrity check failed", "verify": "restore verification FAILED"}[job]
-	s.alert(title, msg)
+	go s.alert(title, msg) // an alert can block for a long time; not the tick loop
 }
 
 func (s *Scheduler) release() {

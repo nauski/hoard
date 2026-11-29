@@ -69,6 +69,16 @@ func (s *Scheduler) queue(names []string, due time.Time) []string {
 	return queued
 }
 
+// startQueued puts the folder sets names on the waiting list, due at due, and
+// starts each that was not waiting already.
+func (s *Scheduler) startQueued(ctx context.Context, names []string, due time.Time) {
+	// One goroutine per entry: only the head of the list may take the lock, so
+	// each entry must be polled whatever is skipped or queued again meanwhile.
+	for _, name := range s.queue(names, due) {
+		go s.runServerBackup(ctx, name)
+	}
+}
+
 // Skip takes job off the waiting list, so it does not run this time. It
 // reports false when job was not waiting.
 func (s *Scheduler) Skip(job string) bool {
@@ -90,6 +100,11 @@ func (s *Scheduler) Skip(job string) bool {
 func (s *Scheduler) acquireWait(ctx context.Context, job string) bool {
 	for {
 		s.mu.Lock()
+		if ctx.Err() != nil { // no job starts after a cancel
+			s.dequeueLocked(job)
+			s.mu.Unlock()
+			return false
+		}
 		if !slices.ContainsFunc(s.waiting, func(w Waiting) bool { return w.Job == job }) {
 			s.mu.Unlock()
 			return false

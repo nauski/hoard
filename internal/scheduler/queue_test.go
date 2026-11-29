@@ -87,6 +87,7 @@ func TestScheduledJobStillWaitingAtItsNextTimeFails(t *testing.T) {
 			t.Fatalf("recorded %+v, want message %q", r, want)
 		}
 	}
+	pollUntil(t, 5*time.Second, 5*time.Millisecond, func() bool { return note.count() >= 1 })
 	if note.count() != 1 {
 		t.Fatalf("alerts %v, want one", note.calls)
 	}
@@ -154,4 +155,67 @@ func TestWaitingJobsRunInDueOrder(t *testing.T) {
 	if !s.store.Snapshot().LastByJob["server-backup:nas@a"].OK || !s.store.Snapshot().LastByJob["mirror@a"].OK {
 		t.Fatalf("results %+v", s.store.Snapshot().LastByJob)
 	}
+}
+
+// A set skipped and then queued again by hand must not leave the head of the
+// list unpolled: every waiting entry has its own poller.
+func TestSkippedAndRequeuedSetDoesNotStallTheQueue(t *testing.T) {
+	fastPoll(t)
+	acquirePoll = 50 * time.Millisecond
+	s, _ := folderSched(t, "a")
+	addSet(t, s, "a", 1, "a")
+	addSet(t, s, "b", 1, "a")
+	if !s.acquire("mirror") {
+		t.Fatal("lock")
+	}
+	ctx := context.Background()
+	s.startQueued(ctx, []string{"a", "b"}, time.Now())
+	time.Sleep(20 * time.Millisecond) // its poller is now asleep on a, within one poll of waking
+	if !s.Skip("server-backup:a") {
+		t.Fatal("skip")
+	}
+	if !s.enqueue("server-backup:a", "a", time.Now()) { // "Back up now": [b, a]
+		t.Fatal("enqueue")
+	}
+	go s.runServerBackup(ctx, "a")
+
+	s.release()
+	pollUntil(t, 30*time.Second, 20*time.Millisecond, func() bool { return len(s.Waiting()) == 0 && s.Running() == "" })
+	if got := jobsRun(s); !slices.Equal(got, []string{"server-backup:b@a", "server-backup:a@a"}) {
+		t.Fatalf("ran %v, want b then a", got)
+	}
+}
+
+// After cancel no waiting job starts, even when the lock is free.
+func TestCancelledWaitDoesNotRun(t *testing.T) {
+	fastPoll(t)
+	s, _ := folderSched(t, "a")
+	addSet(t, s, "a", 1, "a")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if !s.enqueue("server-backup:a", "a", time.Now()) {
+		t.Fatal("enqueue")
+	}
+	s.runServerBackup(ctx, "a")
+	if h := jobsRun(s); len(h) != 0 || s.Running() != "" || len(s.Waiting()) != 0 {
+		t.Fatalf("recorded %v, running %q, waiting %+v", h, s.Running(), s.Waiting())
+	}
+}
+
+// A missed run is recorded failed; a later successful run replaces it under
+// the same key.
+func TestMissedThenSuccessEndsOK(t *testing.T) {
+	fastPoll(t)
+	s, _ := fakeRestic(t, "a")
+	if !s.acquire("server-backup:nas") {
+		t.Fatal("lock")
+	}
+	ctx := context.Background()
+	s.runScheduled(ctx, "check", time.Now())
+	s.runScheduled(ctx, "check", time.Now().Add(24*time.Hour))
+	pollUntil(t, 5*time.Second, 5*time.Millisecond, func() bool {
+		return !s.store.Snapshot().LastByJob["check@a"].OK && len(s.store.Snapshot().History) == 1
+	})
+	s.release()
+	pollUntil(t, 10*time.Second, 10*time.Millisecond, func() bool { return s.store.Snapshot().LastByJob["check@a"].OK })
 }

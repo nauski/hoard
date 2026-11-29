@@ -329,18 +329,16 @@ func TestServerBackupFailsWhenAFolderIsMissing(t *testing.T) {
 	}
 }
 
+// A cancel before the run gets the lock stops it before it starts: nothing is
+// recorded or written.
 func TestServerBackupCancelStopsTheRun(t *testing.T) {
 	s, repos := folderSched(t, "a", "b")
 	addSet(t, s, "nas", 1, "a", "b")
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // cancelled before the first storage: nothing may be written
+	cancel()
 	s.ServerBackup(ctx, "nas")
-	last := s.store.Snapshot().LastByJob
-	if r := last["server-backup:nas@a"]; r.OK || r.Message != "cancelled" {
-		t.Fatalf("a = %+v, want cancelled", r)
-	}
-	if _, ran := last["server-backup:nas@b"]; ran {
-		t.Fatal("the next storage ran after a cancel")
+	if h := s.store.Snapshot().History; len(h) != 0 {
+		t.Fatalf("recorded %+v after a cancel", h)
 	}
 	if len(hostSnaps(t, repos["a"], "nas"))+len(hostSnaps(t, repos["b"], "nas")) != 0 {
 		t.Fatal("a snapshot was written after a cancel")
