@@ -142,7 +142,7 @@ fs.writeFileSync(W + "/hoard.json", JSON.stringify(cfg, null, 2));
 
 const lock = fs.readFileSync(W + "/locks/work-vm", "utf8").trim();
 const holdError = "restic tag: exit status 1: " + lock;
-const seen = (m, sched, extra) => ({ seen_at: at(m), agent_version: "0.36", managed: true, applied_version: 0,
+const seen = (m, sched, extra) => ({ seen_at: at(m), agent_version: "0.37", managed: true, applied_version: 0,
   settings: { paths: [src + "/x"], excludes: ["**/.cache"], schedule: sched }, ...extra });
 const h = (job, target, started, ended, ok, message, extra) => ({ job, target, started_at: at(started), ended_at: at(ended), ok, message, ...extra });
 const history = [
