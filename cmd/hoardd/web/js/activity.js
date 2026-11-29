@@ -234,7 +234,7 @@
       if (!okTime(r.ended_at) || ms(r.ended_at) < week) return;
       const amount = cnt(r.bytes_added) !== null ? fmtBytes(r.bytes_added) + " added" : "";
       const cancelled = r.message === "cancelled"; // the words already say "(stopped)"
-      items.push({ at: r.ended_at, ok: r.ok, cancelled, words: resultWords(r),
+      items.push({ at: r.ended_at, ok: r.ok, cancelled, job: r.job, words: resultWords(r),
         meta: [okTime(r.started_at) ? fmtHM(r.started_at) : "", spanOf(r.started_at, r.ended_at), amount].filter(Boolean).join(" · "), message: r.ok || cancelled ? "" : showText(r.message),
         href: link("activity", jobKey(r)), hrefText: "Log" });
     });
@@ -245,8 +245,10 @@
         meta: [fmtHM(s.time), cnt(sm.total_files_processed) !== null ? plural(sm.total_files_processed, "file", "files") : "— files", cnt(sm.data_added) !== null ? fmtBytes(sm.data_added) + " new" : "— new"].join(" · "),
         href: link("restore", s.hostname, s.short_id), hrefText: "Browse" });
     });
+    // a folder set whose run failed is already listed as that job, with its reason: not a second time
+    const failedSets = new Set(items.filter(i => !i.ok && !i.cancelled && i.job && i.job.startsWith("server-backup:")).map(i => i.job.slice(14)));
     Object.entries(st.outcomes || {}).forEach(([h, o]) => {
-      if (h.startsWith("server-backup:") || o.ok || !okTime(o.at) || ms(o.at) < week) return;
+      if (h.startsWith("server-backup:") || failedSets.has(h) || o.ok || !okTime(o.at) || ms(o.at) < week) return;
       items.push({ at: o.at, ok: false, words: showText(h) + "'s backup failed", meta: fmtHM(o.at), message: showText(o.message), href: link("machines", h), hrefText: "Open" });
     });
     return items.sort((a, b) => ms(b.at) - ms(a.at));

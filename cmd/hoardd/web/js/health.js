@@ -14,6 +14,10 @@
 //      succeeded and ended no longer ago than the source's overdue limit
 //      (stale_after, per host override; 36 hours when the config gives none);
 //   4. no open problem of any class exists.
+// Otherwise the headline names the most serious class: "<n> backups have a
+// problem" counts the sources with a red problem (a failed or overdue backup, a
+// copy that is out of date), each once; with none, "<n> things need a look"
+// counts all open problems. Problems come most serious first.
 const Health = (function () {
   const HOUR = 3600000, FALLBACK = 36 * HOUR;
   const DAYNAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -96,7 +100,8 @@ const Health = (function () {
   // One entry per open problem: {level, strong, text, href, go}. Plain strings.
   function problems(st, cfg, now) {
     const out = [];
-    const add = (level, strong, text, href, go) => out.push({ level, strong, text, href, go: go || "Open →" });
+    let cur = ""; // the source the problem belongs to; "" for a problem of the server itself
+    const add = (level, strong, text, href, go) => out.push({ level, strong, text, href, go: go || "Open →", src: cur });
     const { machines, folders } = sources(st), all = machines.concat(folders);
     const jobs = (st && st.jobs) || {}, stores = cfg.offsite || [];
     const page = c => c.kind === "server" ? "#/folders/" + encodeURIComponent(c.hostname) : "#/machines/" + encodeURIComponent(c.hostname);
@@ -105,6 +110,9 @@ const Health = (function () {
     }
     all.forEach(c => {
       const n = c.hostname, a = c.anomaly;
+      cur = n;
+      // a folder set whose last run failed says so once, as the failure with its reason
+      const failedTo = c.kind === "server" ? (c.offsite || []).filter(id => failedJob(jobs[copyKey(c, id)])) : [];
       if (a) {
         const kept = a.held ? "The earlier backup is being kept until you decide."
           : a.hold_error ? (/lock/i.test(a.hold_error) ? "The earlier backup could not be protected: its storage is locked by a job that never finished." : "The earlier backup could not be protected yet.")
@@ -116,15 +124,16 @@ const Health = (function () {
         const lim = dur(((cfg.schedule || {}).stale_after_hosts || {})[n]) || dur((cfg.schedule || {}).stale_after);
         const since = zero(c.last_snapshot) ? "It has never finished a backup" : "Its last backup was " + hoursAgo(now, c.last_snapshot);
         add("bad", n + " is overdue.", since + (lim ? "; the limit is " + hoursText(lim) : "") + ". " + (c.kind === "server" ? "Usually its folders were not reachable or its runs failed." : "Usually the machine was off or its agent stopped."), page(c));
-      } else if (zero(c.last_snapshot)) {
+      } else if (zero(c.last_snapshot) && !failedTo.length) {
         add("warn", n + " has not backed up yet.", c.kind === "server" ? "Its first run has not happened; start it on its page." : "The machine is enrolled but no backup has finished. Check that its agent runs.", page(c));
       }
       const mine = c.offsite || [];
       if (c.kind === "server") {
-        mine.forEach(id => {
-          const j = jobs[copyKey(c, id)];
-          if (failedJob(j)) add("bad", n + " could not go offsite to " + labelOf(st, cfg, id) + ".", j.message || "It failed without a message; see its log.", page(c));
-        });
+        if (failedTo.length) {
+          const msgs = failedTo.map(id => jobs[copyKey(c, id)].message || "It failed without a message; see its log.");
+          const why = new Set(msgs).size === 1 ? msgs[0] : failedTo.map((id, i) => labelOf(st, cfg, id) + ": " + msgs[i]).join(" ");
+          add("bad", n + " could not go offsite to " + listOf(failedTo.map(id => labelOf(st, cfg, id))) + ".", why, page(c));
+        }
         if (!mine.length) add("warn", n + " is off.", "No offsite storage is ticked for this folder set, so it is not backed up.", page(c), "Choose storages →");
       } else {
         const o = ((st && st.outcomes) || {})[n];
@@ -142,14 +151,16 @@ const Health = (function () {
         });
       }
     });
+    cur = "";
     serverJobs(st).forEach(f => {
       const w = FAIL_WORDS[f.base](f.id ? labelOf(st, cfg, f.id) : "");
       add(f.base === "check" || f.base === "prune" ? "warn" : "bad", w, f.message || "It failed without a message; see its log.", "#/activity", "Open the log →");
     });
     if (stores.length && !cfg.recovery_kit_ack) add("warn", "Your recovery kit is out of date.", "Without it the offsite copies cannot be read if this server is lost.", "#/settings/kit", "Download it →");
     if (!st.auth_enabled) add("warn", "The dashboard has no password.", "Anyone who can reach this page can read and delete every backup.", "#/settings/login", "Set one →");
-    return out;
+    return out.filter(p => p.level === "bad").concat(out.filter(p => p.level !== "bad")); // most serious first
   }
+  const listOf = a => a.length < 2 ? a.join("") : a.slice(0, -1).join(", ") + " and " + a[a.length - 1];
   function hoursText(ms) {
     const h = ms / HOUR;
     return h >= 48 && h % 24 === 0 ? h / 24 + " days" : Math.round(h) + (Math.round(h) === 1 ? " hour" : " hours");
@@ -184,8 +195,10 @@ const Health = (function () {
     r.established = all.length > 0 && everyBacked && everyOffsite && !r.probs.length;
     const anyCopy = r.copies.some(c => c.at);
     const n = r.probs.length;
+    // the most serious class first: sources with a red problem (failed, overdue, out of date), counted once each
+    const bad = new Set(r.probs.filter(p => p.level === "bad" && p.src).map(p => p.src)).size;
     if (all.length && (!(cfg.offsite || []).length || !anyCopy)) r.title = "Nothing is offsite yet";
-    else if (r.overdue) r.title = r.overdue === 1 ? "1 backup is overdue" : r.overdue + " backups are overdue";
+    else if (bad) r.title = bad === 1 ? "1 backup has a problem" : bad + " backups have a problem";
     else if (n) r.title = n === 1 ? "1 thing needs a look" : n + " things need a look";
     else if (!all.length) r.title = "Nothing is set up yet";
     else if (r.established) r.title = "Everything is backed up and offsite";

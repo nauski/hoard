@@ -22,7 +22,9 @@
     if (isZero(c.last_snapshot)) s.push("No backup has finished yet.");
     else if (c.stale) s.push("Overdue: the last backup was " + fmtAgo(c.last_snapshot) + ".");
     else s.push("Backed up " + fmtAgo(c.last_snapshot) + ".");
-    s.push(where.length ? "A copy is on this server and on " + listWords(where) + "." : "Not offsite: no storage is chosen for this machine.");
+    if (!where.length) s.push("Not offsite: no storage is chosen for this machine.");
+    else if (isZero(c.last_snapshot)) s.push("Nothing to copy to " + listWords(where) + " yet.");
+    else s.push("Its backups are kept on this server and go to " + listWords(where) + ".");
     return s.join(" ");
   }
 
@@ -41,7 +43,7 @@
         <section class="card"><div class="rows">
           ${rows.length ? rows.map(c => {
             const s = sourceState(c, st);
-            return html`<a class="row" href="${link("machines", c.hostname)}">${dot(s.state)}<span class="grow"><strong>${c.hostname}</strong><br><span class="meta">${s.why ? s.why.charAt(0).toUpperCase() + s.why.slice(1) + ". " : ""}${isZero(c.last_snapshot) ? "No backup yet." : "Backed up " + fmtAgo(c.last_snapshot) + "."}</span></span><span class="meta">${(c.offsite || []).length ? "offsite: " + (c.offsite || []).map(storageLabel).join(", ") : "not offsite"}</span></a>`;
+            return html`<a class="row" href="${link("machines", c.hostname)}">${dot(s.state)}<span class="grow"><strong>${c.hostname}</strong><br><span class="meta">${s.why ? s.why.charAt(0).toUpperCase() + s.why.slice(1) + ". " : ""}${isZero(c.last_snapshot) ? (s.why === "no backup yet" ? "" : "No backup yet.") : "Backed up " + fmtAgo(c.last_snapshot) + "."}</span></span><span class="meta">${(c.offsite || []).length ? "offsite: " + (c.offsite || []).map(storageLabel).join(", ") : "not offsite"}</span></a>`;
           }) : html`<p class="empty">No machine backs up here yet. <a href="#/machines/~new">Add the first one</a>.</p>`}
         </div></section>
         <p class="note">${st.private_repos
@@ -203,10 +205,11 @@
       const c = row(), stores = S.status.offsite || [], wish = (cc.info && cc.info.offsite_wish) || [];
       const routed = c.offsite_server; // null = follows the defaults
       if (!editing) {
-        const mirror = id => (S.status.jobs || {})["mirror@" + id];
+        const mirror = id => (S.status.jobs || {})["mirror@" + id], none = isZero(c.last_snapshot);
+        // the server records one mirror run for all machines, not which machines it carried: no time is claimed for this one
         return html`<div class="cap">Where it goes</div>
           <div class="row">${dot(isZero(c.last_snapshot) ? "idle" : "ok")}<span class="grow">This server</span><span class="meta">${c.size ? fmtBytes(c.size) + " in the newest backup" : "no backup yet"}</span></div>
-          ${(c.offsite || []).map(id => { const m = mirror(id); return html`<div class="row">${dot(storageState(id, S.status).state)}<span class="grow">${storageLabel(id)}${wish.includes(id) && !(routed || []).includes(id) ? html` <span class="meta">(chosen on the machine itself)</span>` : ""}</span><span class="meta">${m ? (m.ok ? "copied " + fmtWhen(m.ended_at) : "last copy failed") : "not copied yet"}</span></div>`; })}
+          ${(c.offsite || []).map(id => { const m = mirror(id); return html`<div class="row">${dot(none ? "idle" : storageState(id, S.status).state)}<span class="grow">${storageLabel(id)}${wish.includes(id) && !(routed || []).includes(id) ? html` <span class="meta">(chosen on the machine itself)</span>` : ""}</span><span class="meta">${none ? "nothing to copy yet" : m ? (m.ok ? "goes here; last copy of the machines " + fmtWhen(m.ended_at) : "last copy of the machines failed") : "goes here; no copy has finished yet"}</span></div>`; })}
           ${(c.offsite || []).length ? "" : html`<p class="hint">Not offsite: no storage is chosen for this machine.</p>`}
           <button class="linkbtn" data-act="edit" data-card="where">Change storages</button>`;
       }

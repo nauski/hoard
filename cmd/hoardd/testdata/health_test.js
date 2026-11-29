@@ -40,7 +40,13 @@ t("folder set that never ran", x => { x.status.clients.docs.last_snapshot = "000
 t("failed mirror", x => { x.status.jobs["mirror@a"] = job("mirror", "a", 1, false); }, { title: "1 thing needs a look", established: false, hub: "bad", probHref: "#/activity" });
 t("failed check", x => { x.status.jobs["check@a"] = job("check", "a", 1, false, { message: "" }); }, { title: "1 thing needs a look", established: false, hub: "warn", probText: "failed without a message" });
 t("failed test restore", x => { x.status.last_verify = { ok: false, err: "x" }; }, { title: "1 thing needs a look", hub: "bad" });
-t("overdue machine", x => { x.status.clients.pc.stale = true; }, { title: "1 backup is overdue" });
+t("overdue machine", x => { x.status.clients.pc.stale = true; }, { title: "1 backup has a problem" });
+t("one failed and one overdue count as two backups", x => { x.status.clients.pc.stale = true; x.status.jobs["server-backup:docs@a"] = job("server-backup:docs", "a", 1, false, { message: "disk gone" }); }, { title: "2 backups have a problem", established: false, sources: { pc: 1, docs: 1 } });
+t("failed folder-set run is one problem line", x => { x.status.clients.docs.last_snapshot = "0001-01-01T00:00:00Z"; x.status.jobs["server-backup:docs@a"] = job("server-backup:docs", "a", 1, false, { message: "no files found" }); }, { title: "1 backup has a problem", established: false, sources: { docs: 1 }, probText: "no files found", probTextNot: "has not backed up yet" });
+t("failed run to two storages is still one line", x => { x.config.offsite.push({ id: "b", label: "B" }); x.status.clients.docs.offsite = ["a", "b"]; x.status.jobs["server-backup:docs@a"] = job("server-backup:docs", "a", 1, false); x.status.jobs["server-backup:docs@b"] = job("server-backup:docs", "b", 1, false); }, { sources: { docs: 1 } });
+t("many amber problems only", x => { for (let i = 0; i < 12; i++) x.status.clients["m" + i] = mach("m" + i, { offsite: [] }); }, { title: "12 things need a look", established: false });
+t("red problems come first", x => { x.status.auth_enabled = false; x.status.clients.pc.stale = true; }, { title: "1 backup has a problem", firstLevel: "bad" });
+t("no source and no password", x => { x.status.clients = {}; x.status.jobs = {}; x.config.server_folders = []; x.status.auth_enabled = false; }, { title: "1 thing needs a look" });
 t("status missing", x => { x.status = null; }, { title: "The server is not answering", established: false });
 t("status poll failing after a good load", x => { x.statusError = "the server did not answer"; }, { title: "The server is not answering", stale: true, established: false });
 t("settings missing", x => { x.config = null; }, { title: "The settings did not load" });
@@ -58,6 +64,9 @@ cases.forEach(c => {
     if (c.want.stale !== undefined) assert.strictEqual(r.stale, c.want.stale);
     if (c.want.hub) assert.strictEqual(H.hubState(x.status), c.want.hub);
     if (c.want.probText) assert.ok(r.probs.some(p => (p.strong + " " + p.text).includes(c.want.probText)), "no problem mentions: " + c.want.probText);
+    if (c.want.probTextNot) assert.ok(!r.probs.some(p => (p.strong + " " + p.text).includes(c.want.probTextNot)), "a problem mentions: " + c.want.probTextNot);
+    if (c.want.sources) Object.entries(c.want.sources).forEach(([k, v]) => assert.strictEqual(r.probs.filter(p => p.src === k).length, v, "lines for " + k));
+    if (c.want.firstLevel) assert.strictEqual(r.probs[0].level, c.want.firstLevel);
     if (c.want.probHref) assert.ok(r.probs.some(p => p.href === c.want.probHref));
     if (r.title !== "Everything is backed up and offsite") assert.strictEqual(r.established, false);
   } catch (e) { fails++; console.error("FAIL " + c.name + ": " + e.message); }
