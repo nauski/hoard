@@ -818,27 +818,69 @@ func (c *Client) Prune(ctx context.Context) (string, error) {
 	return string(out), err
 }
 
-// RewriteExcludePath removes targetPath (a file or directory, with everything
-// under it) from every snapshot of host, rewriting them in place (--forget).
-// It does NOT prune; call Prune afterwards to reclaim space. If host is empty
-// all snapshots are rewritten.
-func (c *Client) RewriteExcludePath(ctx context.Context, host, targetPath string) (string, error) {
-	args := []string{"rewrite", "--forget"}
-	if host != "" {
-		args = append(args, "--host", host)
+// ErrUnsafePath marks a path that cannot be removed from snapshots safely:
+// empty, "/", not absolute, not clean (".", "..", "//") or holding a NUL or a
+// newline.
+var ErrUnsafePath = errors.New("this name cannot be removed safely from here")
+
+// ExcludeLiteral returns the restic exclude pattern that matches exactly p
+// and nothing else. restic matches each path component with filepath.Match,
+// where *, ?, [ and \ are special and a backslash makes the next character
+// literal; a component that is exactly ** is special too, and escaping its
+// stars makes it literal. Verified against restic 0.19 (exclude_test.go).
+func ExcludeLiteral(p string) (string, error) {
+	if len(p) > 1 {
+		p = strings.TrimSuffix(p, "/") // a folder may be named with its slash
 	}
-	// Match the path itself and everything beneath it.
-	args = append(args, "--exclude", targetPath, "--exclude", strings.TrimRight(targetPath, "/")+"/**")
-	out, err := c.run(ctx, args...)
+	if p == "/" || !path.IsAbs(p) || path.Clean(p) != p || strings.ContainsAny(p, "\x00\n") {
+		return "", fmt.Errorf("%w: %q", ErrUnsafePath, p)
+	}
+	var b strings.Builder
+	for _, r := range p {
+		if strings.ContainsRune(`*?[\`, r) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String(), nil
+}
+
+// excludeArgs are the --exclude flags that remove p and everything under it.
+func excludeArgs(p string) ([]string, error) {
+	lit, err := ExcludeLiteral(p)
+	if err != nil {
+		return nil, err
+	}
+	return []string{"--exclude", lit, "--exclude", lit + "/**"}, nil
+}
+
+// RewriteExcludePath removes targetPath (a file or directory, with everything
+// under it, taken literally) from every snapshot of host, rewriting them in
+// place (--forget). It does NOT prune; call Prune afterwards to reclaim space.
+// host must not be empty: that would rewrite the snapshots of every host.
+func (c *Client) RewriteExcludePath(ctx context.Context, host, targetPath string) (string, error) {
+	ex, err := excludeArgs(targetPath)
+	if err != nil {
+		return "", err
+	}
+	if host == "" {
+		return "", errors.New("rewrite: missing host")
+	}
+	out, err := c.run(ctx, append([]string{"rewrite", "--forget", "--host", host}, ex...)...)
 	return string(out), err
 }
 
-// RewriteExcludePathSnap removes targetPath from a single snapshot (by ID),
-// rewriting it in place (--forget). Does not prune.
+// RewriteExcludePathSnap removes targetPath (taken literally) from a single
+// snapshot (by ID), rewriting it in place (--forget). Does not prune.
 func (c *Client) RewriteExcludePathSnap(ctx context.Context, snapID, targetPath string) (string, error) {
-	args := []string{"rewrite", snapID, "--forget",
-		"--exclude", targetPath, "--exclude", strings.TrimRight(targetPath, "/") + "/**"}
-	out, err := c.run(ctx, args...)
+	ex, err := excludeArgs(targetPath)
+	if err != nil {
+		return "", err
+	}
+	if snapID == "" {
+		return "", errors.New("rewrite: missing snapshot id")
+	}
+	out, err := c.run(ctx, append([]string{"rewrite", snapID, "--forget"}, ex...)...)
 	return string(out), err
 }
 
