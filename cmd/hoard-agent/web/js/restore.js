@@ -364,7 +364,14 @@
       const op = Object.freeze({ id: s.id, when: fmtWhen(s.time), where: (s.paths || []).length ? listWords(s.paths.map(T)) : "the folders it backed up" });
       busy.add("op");
       try {
-        const yes = await ask($(".vsub", row), { text: html`Restore the backup of ${op.when} in place? This OVERWRITES the files in ${op.where} on this machine that differ from that backup; they become what they were in that backup. Files that are not in the backup are left alone. This cannot be undone.`, yes: "Overwrite the files on this machine", danger: true });
+        const slot = $(".vsub", row), WORD = "OVERWRITE";
+        const asking = ask(slot, { text: html`Restore the backup of ${op.when} in place? This OVERWRITES the files in ${op.where} on this machine that differ from that backup; they become what they were in that backup. Files that are not in the backup are left alone. This cannot be undone.</p><p><label class="field"><span>Type ${WORD} to confirm</span><input class="rWord" autocomplete="off" spellcheck="false"></label></p><p class="hint rWordHint">`, yes: "Overwrite the files on this machine", danger: true });
+        // The confirm button stays disabled, and the sentence below says why, until the field holds exactly the word.
+        const word = $(".rWord", slot), go = $("[data-ask=yes]", slot), hint = $(".rWordHint", slot);
+        const sync = () => { const ok = word.value === WORD; go.disabled = !ok; hint.textContent = ok ? "" : "The button stays disabled until the field says exactly " + WORD + " (capital letters)."; };
+        word.addEventListener("input", sync);
+        sync();
+        const yes = await asking;
         if (v.closed) return;
         paintVersions();
         if (yes === null) { msg(changedText("restored"), "err"); return; }
