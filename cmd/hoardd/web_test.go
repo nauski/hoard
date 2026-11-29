@@ -128,6 +128,21 @@ func hits(files map[string]string, re *regexp.Regexp, allow func(file, line stri
 	return out
 }
 
+// domEvents are the DOM event names an on<event> handler can be set for.
+const domEvents = `click|dblclick|change|input|submit|reset|keydown|keyup|keypress|focus|blur|focusin|focusout|load|unload|beforeunload|error|abort|scroll|resize|wheel|contextmenu|copy|cut|paste|drag[a-z]*|drop|pointer[a-z]*|mouse[a-z]*|touch[a-z]*|animation[a-z]*|transition[a-z]*|toggle|message|hashchange|popstate|visibilitychange`
+
+var (
+	blockComment = regexp.MustCompile(`(?s)/\*.*?\*/`)
+	lineComment  = regexp.MustCompile("(?m)(^|[^:\\\"'`])//.*$")
+)
+
+// stripComments blanks comments out of JS or CSS text but keeps every newline,
+// so line numbers stay right.
+func stripComments(s string) string {
+	s = blockComment.ReplaceAllStringFunc(s, func(m string) string { return strings.Repeat("\n", strings.Count(m, "\n")) })
+	return lineComment.ReplaceAllString(s, "$1")
+}
+
 func TestDashboardEscapesAndMakesNoExternalRequests(t *testing.T) {
 	files := webSources(t)
 	const q = "[\"'`]"
@@ -138,9 +153,10 @@ func TestDashboardEscapesAndMakesNoExternalRequests(t *testing.T) {
 		allow func(file, line string) bool
 	}{
 		{"markup-writing-api", `(?i)innerHTML|outerHTML|insertAdjacentHTML|document\.write|setHTMLUnsafe|createContextualFragment|DOMParser|srcdoc`, setHTMLLine},
-		// an on...= attribute inside a tag, or at the start of a quoted piece of markup
-		{"inline-handler-attribute", `(?i)(?:<[a-z][^>]*?|` + q + `)\s(on[a-z]+\s*=)[^=>]`, nil},
-		{"inline-handler-property", `(?i)(\.on[a-z]+\s*=)[^=>]|(\[\s*` + q + `on[a-z]+` + q + `\s*\]\s*=)[^=>]`, nil},
+		// an on<event>= attribute inside something that looks like a tag: a "<" and a tag name,
+		// then no ; { } > or newline before the handler, which follows a space, a quote or a slash
+		{"inline-handler-attribute", `(?i)<[a-z][^;{}<>\n]*?[\s"'/](on(?:` + domEvents + `)\s*=)(?:[^=]|$)`, nil},
+		{"inline-handler-property", `(?i)(\.on(?:` + domEvents + `)\s*=)(?:[^=]|$)|(\[\s*` + q + `on(?:` + domEvents + `)` + q + `\s*\]\s*=)(?:[^=]|$)`, nil},
 		{"inline-handler-setAttribute", `(?i)setAttribute\(\s*` + q + `on`, nil},
 		{"code-from-string", `\beval\s*\(|\bnew\s+Function\b|\bFunction\s*\(|\bset(?:Timeout|Interval)\(\s*` + q, nil},
 		{"other-network-apis", `XMLHttpRequest|WebSocket|EventSource|sendBeacon|importScripts|\bimport\s*\(|@import`, nil},
@@ -160,7 +176,12 @@ func TestDashboardEscapesAndMakesNoExternalRequests(t *testing.T) {
 		}
 	})
 	t.Run("one-fetch-call-site", func(t *testing.T) {
-		all := hits(files, regexp.MustCompile(`\bfetch\s*\(`), nil)
+		// a call, not the word in a comment and not a method such as repo.fetch(x)
+		code := map[string]string{}
+		for n, text := range files {
+			code[n] = stripComments(text)
+		}
+		all := hits(code, regexp.MustCompile(`(?m)(?:^|[^.\w$]|\b(?:window|globalThis|self)\.)(fetch\s*\()`), nil)
 		if len(all) != 1 || !strings.HasPrefix(all[0], "js/core.js:") {
 			t.Errorf("fetch( must appear exactly once, in js/core.js; found %d: %v", len(all), all)
 		}
