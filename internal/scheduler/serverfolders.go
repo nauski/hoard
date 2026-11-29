@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -130,20 +131,50 @@ func (s *Scheduler) FolderRepo(host string) (*restic.Client, config.Offsite, boo
 	return nil, config.Offsite{}, false
 }
 
-// folderSnapshot finds snapID (short or full) among host's snapshots in repo.
-// It is what stops a request from reaching another host's snapshot through a
-// folder set's name.
+// ErrNotVersion marks a snapshot id that does not name exactly one version of
+// the host in the repository (foreign, unknown, empty or ambiguous): a
+// problem with the request, not with the repository.
+var ErrNotVersion = errors.New("not a version of this folder set")
+
+// folderSnapshot finds snapID among host's snapshots in repo: an exact full-id
+// match wins, else the id must be a prefix of exactly one of them. It is what
+// stops a request from reaching another host's snapshot through a folder
+// set's name.
 func folderSnapshot(ctx context.Context, repo *restic.Client, host, snapID string) (restic.Snapshot, error) {
+	if snapID == "" {
+		return restic.Snapshot{}, fmt.Errorf("%w: empty snapshot id", ErrNotVersion)
+	}
 	snaps, err := repo.Snapshots(ctx)
 	if err != nil {
 		return restic.Snapshot{}, err
 	}
+	var match []restic.Snapshot
 	for _, sn := range snaps {
-		if sn.Hostname == host && snapID != "" && strings.HasPrefix(sn.ID, snapID) {
+		if sn.Hostname != host {
+			continue
+		}
+		if sn.ID == snapID {
 			return sn, nil
 		}
+		if strings.HasPrefix(sn.ID, snapID) {
+			match = append(match, sn)
+		}
 	}
-	return restic.Snapshot{}, fmt.Errorf("snapshot %s is not a version of %s", snapID, host)
+	switch len(match) {
+	case 1:
+		return match[0], nil
+	case 0:
+		return restic.Snapshot{}, fmt.Errorf("%w: snapshot %s is not a version of %s", ErrNotVersion, snapID, host)
+	}
+	return restic.Snapshot{}, fmt.Errorf("%w: %s matches %d versions of %s, use a longer id", ErrNotVersion, snapID, len(match), host)
+}
+
+// FolderSnapshot resolves id to the full id of a version of folder set host in
+// repo (see folderSnapshot); errors.Is(err, ErrNotVersion) means the request
+// named something else.
+func FolderSnapshot(ctx context.Context, repo *restic.Client, host, id string) (string, error) {
+	sn, err := folderSnapshot(ctx, repo, host, id)
+	return sn.ID, err
 }
 
 // DeleteFolderSnapshot deletes one version of a folder set on the storage its

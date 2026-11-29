@@ -428,12 +428,12 @@ func (s *Server) handleLs(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	repo, err := s.repoFor(ctx, r.URL.Query().Get("host"), id)
+	repo, ids, err := s.repoFor(ctx, r.URL.Query().Get("host"), id)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		writeJSON(w, repoStatus(err), map[string]string{"error": err.Error()})
 		return
 	}
-	entries, err := repo.Ls(ctx, id, r.URL.Query().Get("path"))
+	entries, err := repo.Ls(ctx, ids[0], r.URL.Query().Get("path"))
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
@@ -451,12 +451,12 @@ func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	repo, err := s.repoFor(ctx, r.URL.Query().Get("host"), a)
+	repo, ids, err := s.repoFor(ctx, r.URL.Query().Get("host"), a, b)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		writeJSON(w, repoStatus(err), map[string]string{"error": err.Error()})
 		return
 	}
-	d, err := repo.Diff(ctx, a, b)
+	d, err := repo.Diff(ctx, ids[0], ids[1])
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
@@ -473,15 +473,15 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := p[strings.LastIndex(p, "/")+1:]
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", "attachment; filename=\""+name+"\"")
 	ctx := r.Context()
-	repo, err := s.repoFor(ctx, r.URL.Query().Get("host"), id)
+	repo, ids, err := s.repoFor(ctx, r.URL.Query().Get("host"), id)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		http.Error(w, err.Error(), repoStatus(err))
 		return
 	}
-	if err := repo.Dump(ctx, id, p, w); err != nil {
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", "attachment; filename=\""+name+"\"")
+	if err := repo.Dump(ctx, ids[0], p, w); err != nil {
 		// Headers may already be sent; log and give up.
 		s.log.Error("download failed", "err", err, "path", p)
 	}
@@ -530,6 +530,14 @@ func (s *Server) handleDeleteVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, isSet := s.cfg.Load().ServerFolder(req.Host)
+	if isSet { // refuse a foreign id up front; the scheduler checks again
+		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+		defer cancel()
+		if _, _, err := s.repoFor(ctx, req.Host, req.ID); err != nil {
+			writeJSON(w, repoStatus(err), map[string]string{"error": err.Error()})
+			return
+		}
+	}
 	go func() {
 		var err error
 		if isSet {
@@ -587,12 +595,12 @@ func (s *Server) handleUntag(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	repo, err := s.repoFor(ctx, req.Host, req.ID)
+	repo, ids, err := s.repoFor(ctx, req.Host, req.ID)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		writeJSON(w, repoStatus(err), map[string]string{"error": err.Error()})
 		return
 	}
-	if err := repo.Tag(ctx, req.ID, nil, []string{req.Tag}); err != nil {
+	if err := repo.Tag(ctx, ids[0], nil, []string{req.Tag}); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}

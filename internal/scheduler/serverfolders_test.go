@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -252,5 +253,39 @@ func TestPurgeFolderPathInVersion(t *testing.T) {
 	}
 	if r := s.store.Snapshot().LastByJob["purge"]; !r.OK {
 		t.Fatalf("job = %+v", r)
+	}
+}
+
+func TestFolderSnapshotResolution(t *testing.T) {
+	ctx := context.Background()
+	_, repos := folderSched(t, "a")
+	src := srcDir(t)
+	for i := 0; i < 40; i++ { // enough ids that some one-character prefix is shared
+		if _, _, err := repos["a"].Backup(ctx, []string{src}, nil, "nas", nil, restic.BackupHooks{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snaps := hostSnaps(t, repos["a"], "nas")
+	count := map[string]int{}
+	for _, sn := range snaps {
+		count[sn.ID[:1]]++
+	}
+	var amb string
+	for p, n := range count {
+		if n > 1 {
+			amb = p
+		}
+	}
+	if amb == "" {
+		t.Skip("no shared one-character prefix")
+	}
+	if _, err := folderSnapshot(ctx, repos["a"], "nas", amb); err == nil || !strings.Contains(err.Error(), fmt.Sprint(count[amb])) {
+		t.Fatalf("ambiguous prefix: err = %v, want one naming %d matches", err, count[amb])
+	}
+	if sn, err := folderSnapshot(ctx, repos["a"], "nas", snaps[0].ID); err != nil || sn.ID != snaps[0].ID {
+		t.Fatalf("full id: %v", err)
+	}
+	if _, err := folderSnapshot(ctx, repos["a"], "nas", ""); err == nil {
+		t.Fatal("empty id accepted")
 	}
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/nauski/hoard/internal/config"
 	"github.com/nauski/hoard/internal/restic"
+	"github.com/nauski/hoard/internal/scheduler"
 )
 
 // cleanFolders normalises posted folder sets: trimmed names and schedules,
@@ -123,16 +124,36 @@ func (s *Server) handleServerBackupNow(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "started", "job": "server-backup:" + name})
 }
 
-// repoFor picks the repository a browse request reads from: the offsite
-// repository of a folder set when host names one, else the hot repository
-// that holds snapshot id (clients, as before).
-func (s *Server) repoFor(ctx context.Context, host, id string) (*restic.Client, error) {
-	if _, isSet := s.cfg.Load().ServerFolder(host); isSet {
-		repo, _, ok := s.sched.FolderRepo(host)
-		if !ok {
-			return nil, errors.New("this folder set has no offsite storage")
-		}
-		return repo, nil
+// repoFor picks the repository a browse request reads from and returns the
+// snapshot ids to use there. For a folder set (host names one) that is its
+// offsite repository, and every id must be a version of that set (the same
+// offsite repository also holds the mirrored snapshots of clients); the full
+// ids come back. Otherwise the hot repository that holds ids[0] (clients, as
+// before) and the ids unchanged.
+func (s *Server) repoFor(ctx context.Context, host string, ids ...string) (*restic.Client, []string, error) {
+	if _, isSet := s.cfg.Load().ServerFolder(host); !isSet {
+		repo, err := s.hot().ForSnapshot(ctx, ids[0])
+		return repo, ids, err
 	}
-	return s.hot().ForSnapshot(ctx, id)
+	repo, _, ok := s.sched.FolderRepo(host)
+	if !ok {
+		return nil, nil, errors.New("this folder set has no offsite storage")
+	}
+	full := make([]string, len(ids))
+	for i, id := range ids {
+		var err error
+		if full[i], err = scheduler.FolderSnapshot(ctx, repo, host, id); err != nil {
+			return nil, nil, err
+		}
+	}
+	return repo, full, nil
+}
+
+// repoStatus is the HTTP status for a repoFor error: 400 when the request
+// named a snapshot that is not a version of the folder set, else 502.
+func repoStatus(err error) int {
+	if errors.Is(err, scheduler.ErrNotVersion) {
+		return http.StatusBadRequest
+	}
+	return http.StatusBadGateway
 }

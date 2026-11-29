@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -157,5 +159,108 @@ func TestUntagOfAFolderSetSnapshot(t *testing.T) {
 		if len(sn.Tags) > 0 {
 			t.Fatalf("snapshot %s still tagged %v", sn.ShortID, sn.Tags)
 		}
+	}
+}
+
+// foreignSnap adds a snapshot of the ordinary client "desk" (as a mirror
+// would) to the offsite repository and returns its short id.
+func foreignSnap(t *testing.T, box *restic.Client, dir string) string {
+	t.Helper()
+	res, _, err := box.Backup(context.Background(), []string{dir}, nil, "desk", nil, restic.BackupHooks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res.SnapshotID[:8]
+}
+
+func TestFolderSetRefusesForeignSnapshots(t *testing.T) {
+	srv, box, dir, ids := browseServer(t)
+	ctx := context.Background()
+	foreignSnap(t, box, dir)
+	// holding rewrites the snapshot (new id): use the id it has now
+	all, _ := box.Snapshots(ctx)
+	for _, sn := range all {
+		if sn.Hostname == "desk" {
+			if err := box.Tag(ctx, sn.ShortID, []string{restic.TagHold}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	foreign := ""
+	all, _ = box.Snapshots(ctx)
+	for _, sn := range all {
+		if sn.Hostname == "desk" {
+			foreign = sn.ShortID
+		}
+	}
+	refused := func(name string, w *httptest.ResponseRecorder) {
+		t.Helper()
+		if w.Code < 400 || w.Code >= 500 {
+			t.Errorf("%s: status %d %s, want 4xx", name, w.Code, w.Body)
+		}
+	}
+	refused("ls", getReq(srv.handleLs, "/api/ls?host=nas&id="+foreign+"&path="+dir))
+	refused("download", getReq(srv.handleDownload, "/api/download?host=nas&id="+foreign+"&path="+filepath.Join(dir, "a.txt")))
+	refused("diff a", getReq(srv.handleDiff, "/api/diff?host=nas&a="+foreign+"&b="+ids[1]))
+	refused("diff b", getReq(srv.handleDiff, "/api/diff?host=nas&a="+ids[0]+"&b="+foreign))
+
+	// untag: the foreign snapshot's hold must survive.
+	refused("untag", post(t, srv.handleUntag, "/api/untag", `{"id":"`+foreign+`","tag":"hold","host":"nas"}`))
+	// delete-version: nothing is forgotten.
+	refused("delete-version", post(t, srv.handleDeleteVersion, "/api/delete-version", `{"id":"`+foreign+`","host":"nas"}`))
+	time.Sleep(2 * time.Second) // the delete runs in the background
+	snaps, err := box.Snapshots(ctx)
+	if err != nil || len(snaps) != 3 {
+		t.Fatalf("snapshots = %d, %v; want all 3 untouched", len(snaps), err)
+	}
+	held := 0
+	for _, sn := range snaps {
+		if sn.Hostname == "desk" && slices.Contains(sn.Tags, restic.TagHold) && strings.HasPrefix(sn.ID, foreign) {
+			held++
+		}
+	}
+	if held != 1 {
+		t.Fatalf("the foreign snapshot lost its hold tag: %+v", snaps)
+	}
+}
+
+func TestFolderSetRefusesEmptyAndUnknownIds(t *testing.T) {
+	srv, _, dir, _ := browseServer(t)
+	// the empty prefix is not an id; a one-character prefix is shared by
+	// several snapshots only by chance, so ambiguity is pinned in the
+	// scheduler test; here: an empty ls id and a non-hex id are 4xx.
+	if w := getReq(srv.handleLs, "/api/ls?host=nas&id=&path="+dir); w.Code != http.StatusBadRequest {
+		t.Fatalf("empty id: %d", w.Code)
+	}
+	if w := getReq(srv.handleLs, "/api/ls?host=nas&id=zz&path="+dir); w.Code < 400 || w.Code >= 500 {
+		t.Fatalf("unknown id: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestNonFolderSetHostNeverUsesOffsite(t *testing.T) {
+	srv, box, dir, ids := browseServer(t)
+	foreign := foreignSnap(t, box, dir)
+	// "desk" is a client: its id is looked up in the hot repository only, so
+	// ids that exist only offsite are not found there.
+	for _, id := range []string{ids[1], foreign} {
+		if w := getReq(srv.handleLs, "/api/ls?host=desk&id="+id+"&path="+dir); w.Code != http.StatusBadGateway {
+			t.Errorf("ls host=desk id=%s: %d %s", id, w.Code, w.Body)
+		}
+	}
+	// untag with a client host must not reach the offsite repository either.
+	ctx := context.Background()
+	if err := box.Tag(ctx, foreign, []string{restic.TagHold}, nil); err != nil {
+		t.Fatal(err)
+	}
+	post(t, srv.handleUntag, "/api/untag", `{"id":"`+foreign+`","tag":"hold","host":"desk"}`)
+	snaps, _ := box.Snapshots(ctx)
+	held := 0
+	for _, sn := range snaps {
+		if slices.Contains(sn.Tags, restic.TagHold) {
+			held++
+		}
+	}
+	if held != 1 {
+		t.Fatalf("untag with a client host changed the offsite repository: %+v", snaps)
 	}
 }
