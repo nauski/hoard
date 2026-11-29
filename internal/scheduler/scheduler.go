@@ -41,6 +41,7 @@ type Scheduler struct {
 
 	mu      sync.Mutex // serializes restic operations; only one runs at a time
 	running string     // name of the currently running job, "" if idle
+	waiting []Waiting  // server backups waiting for the lock, in order; guarded by mu
 
 	job liveJob // live view of the in-flight server job; own mutex, never nested with mu
 }
@@ -224,13 +225,16 @@ func (s *Scheduler) Run(ctx context.Context) {
 				lastFired = stamp
 				go s.Verify(ctx)
 			}
-			// Folder sets due this minute run one after another in config
-			// order; each waits for the job lock instead of being skipped.
+			// Folder sets due this minute go on the waiting list in config
+			// order and then run one after another; each waits for the job
+			// lock instead of being skipped. A set still waiting is not queued
+			// again.
 			if due := dueServerFolders(s.cfg.Load(), hhmm); len(due) > 0 {
 				lastFired = stamp
+				queued := s.queue(due, now.Truncate(time.Minute))
 				go func() {
-					for _, name := range due {
-						s.ServerBackup(ctx, name)
+					for _, name := range queued {
+						s.runServerBackup(ctx, name)
 					}
 				}()
 			}

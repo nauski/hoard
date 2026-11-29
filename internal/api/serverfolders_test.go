@@ -340,3 +340,34 @@ func TestBrowseDoesNotListSymlinks(t *testing.T) {
 		t.Fatalf("save over a link: %d %s", w.Code, w.Body)
 	}
 }
+
+func TestStatusListsWaitingAndNext(t *testing.T) {
+	srv, cfg, _, _ := folderServer(t)
+	cfg.Update(func(c *config.Config) { c.Schedule.Mirror = "02:30" })
+	w := getReq(srv.handleStatus, "/api/status")
+	if !strings.Contains(w.Body.String(), `"waiting":[]`) {
+		t.Fatalf("status without an empty waiting list: %s", w.Body)
+	}
+	var st struct {
+		Next *struct {
+			Job string
+			At  time.Time
+		} `json:"next"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Next == nil || st.Next.Job != "mirror" || st.Next.At.Format("15:04") != "02:30" {
+		t.Fatalf("next = %+v, want the mirror at 02:30", st.Next)
+	}
+}
+
+func TestSkipAnswersForAJobThatIsNotWaiting(t *testing.T) {
+	srv, _, _, _ := folderServer(t)
+	if w := post(t, srv.handleSkip, "/api/actions/skip", `{"job":"server-backup:nope"}`); w.Code != http.StatusNotFound {
+		t.Fatalf("skip of a job that is not waiting: %d %s", w.Code, w.Body)
+	}
+	if w := post(t, srv.handleSkip, "/api/actions/skip", `{}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("skip without a job: %d %s", w.Code, w.Body)
+	}
+}

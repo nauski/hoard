@@ -16,20 +16,93 @@ import (
 // acquirePoll is how often a waiting server backup retries the job lock.
 var acquirePoll = 5 * time.Second
 
-// acquireWait takes the job lock like acquire, but waits for a running job to
-// finish instead of giving up, so a folder set whose time falls into a long
-// mirror is not skipped for the day. It reports false only when ctx ends first.
+// Waiting is a server backup that waits for the job lock while another job
+// runs. The dashboard lists these so that a job that waits is never invisible.
+type Waiting struct {
+	Job   string    `json:"job"`   // "server-backup:<name>"
+	Label string    `json:"label"` // the folder set's name
+	Since time.Time `json:"since"` // when it started waiting
+	Due   time.Time `json:"due"`   // its scheduled minute, or when "Back up now" was pressed
+}
+
+// Waiting returns the server backups waiting for the lock, in queue order.
+func (s *Scheduler) Waiting() []Waiting {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]Waiting{}, s.waiting...)
+}
+
+// enqueue puts job on the waiting list. It reports false when job is already
+// there: a set cannot wait twice.
+func (s *Scheduler) enqueue(job, label string, due time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if slices.ContainsFunc(s.waiting, func(w Waiting) bool { return w.Job == job }) {
+		return false
+	}
+	s.waiting = append(s.waiting, Waiting{Job: job, Label: label, Since: time.Now(), Due: due})
+	return true
+}
+
+// dequeueLocked takes job off the waiting list and reports whether it was
+// there. The caller holds s.mu. A new slice is built: Waiting hands out copies.
+func (s *Scheduler) dequeueLocked(job string) bool {
+	i := slices.IndexFunc(s.waiting, func(w Waiting) bool { return w.Job == job })
+	if i < 0 {
+		return false
+	}
+	s.waiting = slices.Delete(slices.Clone(s.waiting), i, i+1)
+	return true
+}
+
+// queue puts the folder sets names on the waiting list, due at due, and
+// returns those that were not waiting already, in the given order.
+func (s *Scheduler) queue(names []string, due time.Time) []string {
+	var queued []string
+	for _, name := range names {
+		if s.enqueue("server-backup:"+name, name, due) {
+			queued = append(queued, name)
+		}
+	}
+	return queued
+}
+
+// Skip takes job off the waiting list, so it does not run this time. It
+// reports false when job was not waiting.
+func (s *Scheduler) Skip(job string) bool {
+	s.mu.Lock()
+	ok := s.dequeueLocked(job)
+	s.mu.Unlock()
+	if ok {
+		s.log.Info("waiting job skipped", "job", job)
+	}
+	return ok
+}
+
+// acquireWait takes the job lock for job, which must be on the waiting list
+// (see enqueue), as soon as no other job runs, and takes it off the list. It
+// reports false when job left the list meanwhile (it was skipped) or ctx
+// ended first; then the job does not run. A folder set whose time falls into
+// a long mirror is so not skipped for the day.
 func (s *Scheduler) acquireWait(ctx context.Context, job string) bool {
 	for {
 		s.mu.Lock()
+		if !slices.ContainsFunc(s.waiting, func(w Waiting) bool { return w.Job == job }) {
+			s.mu.Unlock()
+			return false
+		}
 		if s.running == "" {
 			s.running = job
+			s.dequeueLocked(job)
 			s.mu.Unlock()
 			return true
 		}
 		s.mu.Unlock()
 		select {
 		case <-ctx.Done():
+			s.mu.Lock()
+			s.dequeueLocked(job)
+			s.mu.Unlock()
 			return false
 		case <-time.After(acquirePoll):
 		}
@@ -49,10 +122,20 @@ func dueServerFolders(c *config.Config, hhmm string) []string {
 }
 
 // ServerBackup backs up folder set name straight to each of its offsite
-// storages, in order, with no local copy. It waits for a running job. A
+// storages, in order, with no local copy. It waits for a running job on the
+// waiting list, and returns at once when the set is already waiting there. A
 // storage that fails is recorded and the next one still runs; a cancel stops
 // the run. No filesystem snapshot is taken: files are read as they are.
 func (s *Scheduler) ServerBackup(ctx context.Context, name string) {
+	if !s.enqueue("server-backup:"+name, name, time.Now()) {
+		return
+	}
+	s.runServerBackup(ctx, name)
+}
+
+// runServerBackup runs folder set name, which enqueue or queue has already put
+// on the waiting list.
+func (s *Scheduler) runServerBackup(ctx context.Context, name string) {
 	job := "server-backup:" + name
 	if !s.acquireWait(ctx, job) {
 		return

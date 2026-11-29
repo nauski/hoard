@@ -263,6 +263,7 @@ func TestAcquireWaitGivesUpWhenContextEnds(t *testing.T) {
 	defer func() { acquirePoll = old }()
 	s, _ := fakeRestic(t, "a")
 	s.acquire("mirror")
+	s.enqueue("server-backup:x", "x", time.Now())
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	if s.acquireWait(ctx, "server-backup:x") {
@@ -270,6 +271,9 @@ func TestAcquireWaitGivesUpWhenContextEnds(t *testing.T) {
 	}
 	if s.Running() != "mirror" {
 		t.Fatalf("running = %q", s.Running())
+	}
+	if len(s.Waiting()) != 0 {
+		t.Fatalf("still waiting after the context ended: %+v", s.Waiting())
 	}
 }
 
@@ -881,5 +885,70 @@ func TestFolderOutcomeIgnoresTheUnreadableCount(t *testing.T) {
 	s.folderOutcome("nas", o, false, "/data/x does not exist", true)
 	if note.count() != 2 {
 		t.Fatalf("alerts = %v, want a second one for the new cause", note.calls)
+	}
+}
+
+// A set waits on a list while another job runs; asking again while it waits
+// does not queue it twice; a skipped set does not run.
+func TestServerBackupWaitsOnTheListAndCanBeSkipped(t *testing.T) {
+	old := acquirePoll
+	acquirePoll = 10 * time.Millisecond
+	defer func() { acquirePoll = old }()
+
+	s, _ := fakeRestic(t, "a")
+	addSet(t, s, "nas", 1, "a")
+	if !s.acquire("mirror") {
+		t.Fatal("could not take the lock")
+	}
+	done := make(chan struct{})
+	go func() { s.ServerBackup(context.Background(), "nas"); close(done) }()
+	pollUntil(t, 5*time.Second, 5*time.Millisecond, func() bool { return len(s.Waiting()) == 1 })
+	w := s.Waiting()[0]
+	if w.Job != "server-backup:nas" || w.Label != "nas" || w.Since.IsZero() || w.Due.IsZero() {
+		t.Fatalf("waiting = %+v", w)
+	}
+
+	again := make(chan struct{})
+	go func() { s.ServerBackup(context.Background(), "nas"); close(again) }()
+	select {
+	case <-again:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a second request for a waiting set waited too")
+	}
+	if n := len(s.Waiting()); n != 1 {
+		t.Fatalf("waiting list has %d entries, want 1", n)
+	}
+
+	if !s.Skip("server-backup:nas") || s.Skip("server-backup:nas") {
+		t.Fatal("Skip: want true once, then false")
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the skipped run kept waiting")
+	}
+	s.release()
+	if _, ran := s.store.Snapshot().LastByJob["server-backup:nas@a"]; ran {
+		t.Fatal("a skipped set ran")
+	}
+	if len(s.Waiting()) != 0 {
+		t.Fatalf("waiting = %+v after the skip", s.Waiting())
+	}
+}
+
+// The Run loop's queue: every due set once, in order, with its due minute.
+func TestQueueListsDueSetsOnceInOrder(t *testing.T) {
+	s, _ := fakeRestic(t, "a")
+	s.acquire("mirror")
+	due := time.Date(2026, 11, 29, 4, 30, 0, 0, time.Local)
+	if got := s.queue([]string{"x", "y"}, due); !slices.Equal(got, []string{"x", "y"}) {
+		t.Fatalf("queued = %v", got)
+	}
+	if got := s.queue([]string{"y", "z"}, due); !slices.Equal(got, []string{"z"}) {
+		t.Fatalf("queued again = %v, want only z", got)
+	}
+	w := s.Waiting()
+	if len(w) != 3 || w[0].Job != "server-backup:x" || !w[0].Due.Equal(due) || w[2].Label != "z" {
+		t.Fatalf("waiting = %+v", w)
 	}
 }

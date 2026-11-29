@@ -95,6 +95,7 @@ func (s *Server) Handler() http.Handler {
 	// Behind requireAdmin like every dashboard route.
 	mux.HandleFunc("GET /api/server/browse", s.handleServerBrowse)
 	mux.HandleFunc("POST /api/actions/cancel", s.handleCancel)
+	mux.HandleFunc("POST /api/actions/skip", s.handleSkip)
 	// Backup browser (reads the fast hot repo; deletes hit hot + offsite).
 	mux.HandleFunc("GET /api/stats", s.handleStats)
 	mux.HandleFunc("GET /api/forecast", s.handleForecast)
@@ -134,6 +135,10 @@ type statusResponse struct {
 	LastVerify *state.VerifyResult        `json:"last_verify,omitempty"`
 	Outcomes   map[string]state.Outcome   `json:"outcomes"`
 	ServerJob  *scheduler.ServerJobView   `json:"server_job,omitempty"`
+	// Waiting are the server backups waiting for the job lock; Next is the
+	// next scheduled server job (nil when nothing is scheduled).
+	Waiting []scheduler.Waiting `json:"waiting"`
+	Next    *scheduler.NextRun  `json:"next"`
 	// AuthEnabled is false while the dashboard has no password; PrivateRepos
 	// is true when clients enroll into their own repositories.
 	AuthEnabled  bool `json:"auth_enabled"`
@@ -237,6 +242,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		LastVerify: snap.LastVerify,
 		Outcomes:   snap.ClientOutcomes,
 		ServerJob:  s.sched.ServerJob(),
+		Waiting:    s.sched.Waiting(),
+		Next:       scheduler.NextJob(cfg, now),
 
 		AuthEnabled:  s.cfg.Load().DashboardPassword != "",
 		PrivateRepos: s.cfg.Load().PrivateRepos,

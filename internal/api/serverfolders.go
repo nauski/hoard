@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -151,4 +152,21 @@ func repoStatus(err error) int {
 		return http.StatusBadRequest
 	}
 	return http.StatusBadGateway
+}
+
+// handleSkip takes a waiting server backup ({"job":"server-backup:<name>"})
+// off the waiting list, so it does not run this time.
+func (s *Server) handleSkip(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Job string `json:"job"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Job == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing job"})
+		return
+	}
+	if !s.sched.Skip(req.Job) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "this job is not waiting"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
