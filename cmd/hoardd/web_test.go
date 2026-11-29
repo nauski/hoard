@@ -23,6 +23,8 @@ func TestDashboardHasServerFolders(t *testing.T) {
 		`"/api/snapshots?host="+encodeURIComponent(`,
 		`(p.unit||"packs")`,
 		`j.already`,
+		`if(!cfgLoaded){ $("#cfgMsg").textContent="error: "+CFG_NOT_LOADED; return false; }`,
+		`if(!cfgLoaded){ $("#smMsg").textContent="error: "+CFG_NOT_LOADED; return; }`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("index.html lacks %s", want)

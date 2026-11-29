@@ -917,6 +917,11 @@ async function loadForecast(){
 }
 
 // ---------------- Settings ----------------
+// cfgLoaded is true only once the settings have been read into the forms.
+// Until then nothing may be saved: the empty forms would wipe the offsite
+// storages and folder sets.
+let cfgLoaded=false;
+const CFG_NOT_LOADED="settings have not loaded; reload the page";
 async function loadConfig(){
   try{
     const c=await (await fetch("/api/config")).json();
@@ -956,7 +961,8 @@ async function loadConfig(){
     $("#cfgHotRepo").textContent=c.hot_repo||"—";
     $("#cfgSecrets").textContent="hot repo password: "+(c.hot_password_set?"✓ set":"✗ not set");
     const kb=$("#kitBanner"); if(kb) kb.style.display = c.recovery_kit_ack ? "none" : "block";
-  }catch(e){}
+    cfgLoaded=true;
+  }catch(e){ cfgLoaded=false; $("#cfgMsg").textContent="error: "+CFG_NOT_LOADED; }
 }
 function downloadKit(){
   if(!confirm("The recovery kit contains your repository passwords and storage secrets in PLAINTEXT.\n\nStore it in a password manager. Never share it. Anyone with this file can read or delete your backups.\n\nDownload now?")) return;
@@ -988,6 +994,7 @@ function retentionForm(){
   return r;
 }
 async function saveConfig(){
+  if(!cfgLoaded){ $("#cfgMsg").textContent="error: "+CFG_NOT_LOADED; return false; }
   const wd=$("#cfgWeekday").value.trim();
   let retention;
   try{ retention=retentionForm(); }catch(e){ $("#cfgMsg").textContent="error: per-host policies are not valid JSON"; return false; }
@@ -1185,7 +1192,9 @@ async function saveServerManage(){
   const text=$("#smRet").value.trim();
   let ret=null;
   try{ if(text) ret=JSON.parse(text); }catch(e){ $("#smMsg").textContent="error: the retention override is not valid JSON"; return; }
-  const c=await (await fetch("/api/config")).json();
+  if(!cfgLoaded){ $("#smMsg").textContent="error: "+CFG_NOT_LOADED; return; }
+  const cr=await fetch("/api/config"), c=await cr.json();
+  if(!cr.ok || !c.schedule || !c.retention){ $("#smMsg").textContent="error: "+CFG_NOT_LOADED; return; }
   const staleHosts={...(c.schedule.stale_after_hosts||{})}, retHosts={...(c.retention.hosts||{})};
   const stale=$("#smStale").value.trim();
   if(stale) staleHosts[smHost]=stale; else delete staleHosts[smHost];
