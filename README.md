@@ -270,7 +270,9 @@ different schedules are simply different sets. In the config file this is
   --host <name>`), so `retention.hosts`, `schedule.stale_after_hosts` and
   `anomaly.hosts` take that name, and it has a row on the Overview marked
   *server*. The name cannot be changed later (remove the set and add a new one)
-  and must differ from every client.
+  and must differ from every client. A client that backs up under a set's
+  name anyway (possible in the shared repository) is not mirrored offsite and
+  is alerted at every mirror until one of the two is renamed.
 - Each storage gets its own backup run (job `server-backup:<name>`, one result
   per storage). A storage that fails is reported and the others still run.
   Failure alerts follow `alert.on_failure` / `alert.failure_threshold` per set
@@ -281,8 +283,14 @@ different schedules are simply different sets. In the config file this is
   their times clear of long server backups, and do not give a set the same
   minute as the mirror.
 - Files that cannot be read are a warning with their count, not a failure. A
-  selected folder that is missing altogether (a dataset that is not mounted)
-  fails the run before anything is written.
+  selected folder that is missing, or that is a symbolic link (restic would
+  store the link alone; select the folder it points to), fails the run before
+  anything is written. A folder that is present but empty, such as the
+  mountpoint of a dataset that is not mounted, fails the run because nothing
+  was backed up ("no files found under the selected folders"); the empty
+  snapshot that run leaves at the storage is not counted as a backup. Both
+  causes are alerted on the first failure, without waiting for
+  `alert.failure_threshold`.
 - No filesystem snapshot is taken: files are read as they are while they may
   be changing. Do not point a set at live database files; back up dumps.
 - hoard leaves out its own data (the hot repositories and the directory of its
@@ -291,8 +299,10 @@ different schedules are simply different sets. In the config file this is
   directory as `/data`: if you mount the dataset that holds hoard's data under
   `/sources`, add that folder as an exclude yourself.
 - Retention runs with the nightly mirror, also on a storage that receives
-  nothing but folder sets. A set's snapshots are grouped by host only, so
-  changing its folder list does not start a second series that never expires.
+  nothing but folder sets, so such a storage needs `schedule.mirror` set too:
+  without a mirror time nothing ever expires there. A set's snapshots are
+  grouped by host only, so changing its folder list does not start a second
+  series that never expires.
   Removing a set from hoard deletes nothing at the storage.
 - Versions can be browsed, single files downloaded, and paths or whole
   versions deleted on the Browse tab. Browse, download, compare, "release
@@ -318,6 +328,10 @@ first run uses the newest of them as parent: restic then reads every file once
 percent, files and an ETA) and uploads almost nothing. If the new set covers
 far fewer files than that old snapshot, the mass-deletion check flags the
 first run and holds the old snapshot until you release it in the browser.
+Once the repository is a hoard storage, hoard's retention applies to every
+host in it at the next mirror, not only to the hosts hoard writes: snapshots
+of other hosts that the script left there expire by the default policy unless
+`retention.hosts` says otherwise. Set the policy before adding the storage.
 
 ## Quick start — client
 
