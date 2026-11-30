@@ -19,6 +19,7 @@ import (
 // before ctrl-s.
 type foldersTab struct {
 	paths, excludes []string
+	base            *agent.Config // what the lists were loaded from
 	loaded, dirty   bool
 	home, want      string
 	nodes           map[string]*node
@@ -112,7 +113,7 @@ func (f *foldersTab) fromConfig(c *agent.Config) {
 	if f.dirty {
 		return
 	}
-	f.paths, f.excludes, f.loaded = slices.Clone(c.Paths), slices.Clone(c.Excludes), true
+	f.paths, f.excludes, f.loaded, f.base = slices.Clone(c.Paths), slices.Clone(c.Excludes), true, c
 }
 
 func (f *foldersTab) patch(p map[string]any) {
@@ -389,9 +390,11 @@ func (f *foldersTab) key(m *Model, k string) tea.Cmd {
 			m.note = "Nothing to save."
 			return nil
 		}
-		p := map[string]any{}
-		f.patch(p)
-		return m.save(p, nil)
+		return m.saveAll(nil)
+	case "R":
+		f.dirty = false
+		m.note = "Reading the settings again; changes not saved here are dropped."
+		return m.loadConfig()
 	}
 	return nil
 }
@@ -403,7 +406,7 @@ func (f *foldersTab) hints(m *Model) []string {
 	} else {
 		out = []string{"→←", "open", "space", "back up", "x", "skip", "/", "filter", "f", "list"}
 	}
-	out = append(out, "a", "add", "e", "add rule")
+	out = append(out, "a", "add", "e", "add rule", "R", "reload")
 	if f.dirty {
 		out = append(out, "ctrl-s", "save")
 	}

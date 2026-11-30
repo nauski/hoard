@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -395,18 +396,29 @@ func (r *restoreTab) sendDelete(m *Model, op deleteOp) tea.Cmd {
 	})
 }
 
-func targetProblem(t string) string {
+// restoreTarget checks a typed folder to restore into and returns it cleaned.
+// originals are where the restored files came from: a target that is one of
+// them or holds one of them could land on the originals, which only "over the
+// original" may do, behind OVERWRITE.
+func restoreTarget(t string, originals []string) (string, string) {
 	switch {
 	case t == "":
-		return "Type the folder to restore into."
+		return "", "Type the folder to restore into."
 	case strings.ContainsAny(t, "\x00\n"):
-		return "The folder contains a line break or a NUL character."
+		return "", "The folder contains a line break or a NUL character."
 	case !strings.HasPrefix(t, "/"):
-		return "The folder must be an absolute path, starting with /."
-	case strings.TrimRight(t, "/") == "":
-		return "The folder cannot be / (use over the original to put files back where they were)."
+		return "", "The folder must be an absolute path, starting with /."
 	}
-	return ""
+	t = filepath.Clean(t)
+	if t == "/" {
+		return "", "The folder cannot be / (use over the original to put files back where they were)."
+	}
+	for _, o := range originals {
+		if within(o, t) {
+			return "", "The folder cannot be " + agentapi.Show(t) + ": it holds the original files (use over the original to put them back where they were)."
+		}
+	}
+	return t, ""
 }
 
 // askRestore offers the ways to restore a backup (e == nil) or one entry of it.
@@ -434,8 +446,13 @@ func (r *restoreTab) askRestore(m *Model, s restic.Snapshot, e *restic.LsEntry) 
 	cs = append(cs,
 		choice{"f", "into a folder you type", func(m *Model) tea.Cmd {
 			m.askInput("Restore "+what+" into which folder? It goes below that folder in its original folder structure. Files with the same name inside it are replaced; nothing outside it is touched.", "", "", false,
-				func(m *Model, t string) tea.Cmd {
-					if bad := targetProblem(t); bad != "" {
+				func(m *Model, typed string) tea.Cmd {
+					originals := s.Paths
+					if p != "" {
+						originals = []string{p}
+					}
+					t, bad := restoreTarget(typed, originals)
+					if bad != "" {
 						m.errLine = bad + " Nothing was restored."
 						return nil
 					}

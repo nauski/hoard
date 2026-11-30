@@ -19,7 +19,8 @@ type settingsTab struct {
 	loaded, dirty    bool
 	schedule, up, dn string
 	notify           bool
-	offsite          []string // this machine's own choice of offsite storages
+	offsite          []string      // this machine's own choice of offsite storages
+	base             *agent.Config // what the values were loaded from
 	l                list
 }
 
@@ -31,7 +32,7 @@ func (s *settingsTab) fromConfig(c *agent.Config) {
 	if s.dirty {
 		return
 	}
-	s.schedule, s.notify, s.offsite, s.loaded = c.Schedule, c.NotifyEnabled(), slices.Clone(c.Offsite), true
+	s.schedule, s.notify, s.offsite, s.loaded, s.base = c.Schedule, c.NotifyEnabled(), slices.Clone(c.Offsite), true, c
 	s.up, s.dn = strconv.Itoa(c.LimitUploadKiBps), strconv.Itoa(c.LimitDownloadKiBps)
 }
 
@@ -80,16 +81,10 @@ func (s *settingsTab) key(m *Model, k string) tea.Cmd {
 			m.note = "Nothing to save."
 			return nil
 		}
-		p := map[string]any{}
-		if !s.patch(m, p) {
-			return nil
-		}
-		return m.save(p, nil)
-	case "ctrl+r":
-		if s.dirty {
-			m.errLine = "There are changes that are not saved; save them (ctrl-s) or leave the tab and discard them first."
-			return nil
-		}
+		return m.saveAll(nil)
+	case "R":
+		s.dirty = false
+		m.note = "Reading the settings again; changes not saved here are dropped."
 		return m.loadConfig()
 	case "enter", " ":
 	default:
@@ -168,7 +163,7 @@ func (s *settingsTab) hints(m *Model) []string {
 	if s.dirty {
 		out = append(out, "ctrl-s", "save")
 	} else {
-		out = append(out, "ctrl-r", "read again")
+		out = append(out, "R", "read again")
 	}
 	return out
 }

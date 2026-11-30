@@ -22,6 +22,7 @@ const id64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 type recorder struct {
 	mu    sync.Mutex
 	posts []string
+	cfg   string // the answer to GET /api/config
 }
 
 func (r *recorder) ServeHTTP(w http.ResponseWriter, q *http.Request) {
@@ -30,6 +31,10 @@ func (r *recorder) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 		r.mu.Lock()
 		r.posts = append(r.posts, q.URL.Path+" "+strings.TrimSpace(string(b)))
 		r.mu.Unlock()
+	}
+	if q.Method == "GET" && q.URL.Path == "/api/config" && r.cfg != "" {
+		_, _ = io.WriteString(w, r.cfg)
+		return
 	}
 	_, _ = io.WriteString(w, `{}`)
 }
@@ -156,6 +161,7 @@ func TestFolderChangesAreNotSentBeforeSave(t *testing.T) {
 	dir := t.TempDir()
 	m.tab = tabFolders
 	m.fold.fromConfig(&agent.Config{Paths: []string{"/home/me"}, Excludes: []string{"*.tmp"}})
+	rec.cfg = `{"paths":["/home/me"],"excludes":["*.tmp"],"schedule":"21:00"}`
 	m.fold.nodes["/"] = &node{entries: []agent.BrowseEntry{{Name: "srv", Path: "/srv", IsDir: true}}}
 	m.fold.tree.cur = 1 // /srv
 
@@ -172,6 +178,67 @@ func TestFolderChangesAreNotSentBeforeSave(t *testing.T) {
 	}
 	run(press(m, "ctrl+s"))
 	want := `/api/config {"excludes":["*.tmp","**/cache"],"paths":["/home/me","/srv","` + dir + `"]}`
+	if got := rec.sent(); len(got) != 1 || got[0] != want {
+		t.Fatalf("sent %v, want %s", got, want)
+	}
+}
+
+func TestSaveRefusedWhenChangedElsewhere(t *testing.T) {
+	for _, tab := range []int{tabFolders, tabSettings} {
+		m, rec := setup(t)
+		m.tab = tab
+		cfg := &agent.Config{Paths: []string{"/home/me"}, Schedule: "21:00"}
+		m.fold.fromConfig(cfg)
+		m.set.fromConfig(cfg)
+		// meanwhile the command line added a folder and changed the time
+		rec.cfg = `{"paths":["/home/me","/srv"],"schedule":"02:00"}`
+		if tab == tabFolders {
+			m.fold.nodes["/"] = &node{entries: []agent.BrowseEntry{{Name: "opt", Path: "/opt", IsDir: true}}}
+			m.fold.tree.cur = 1
+			run(press(m, "space"))
+		} else {
+			run(press(m, "enter", "ctrl+u", "22:00", "enter"))
+		}
+		if !m.dirty() {
+			t.Fatalf("tab %d: no change made", tab)
+		}
+		var msgs []tea.Msg
+		if cmd := press(m, "ctrl+s"); cmd != nil {
+			msgs = append(msgs, cmd())
+		}
+		if got := rec.sent(); len(got) != 0 {
+			t.Fatalf("tab %d: sent %v over a change made elsewhere", tab, got)
+		}
+		if len(msgs) != 1 {
+			t.Fatalf("tab %d: no answer", tab)
+		}
+		m.Update(msgs[0])
+		if !strings.Contains(m.errLine, "changed somewhere else") || !strings.Contains(m.errLine, "Press R") {
+			t.Fatalf("tab %d: said %q", tab, m.errLine)
+		}
+	}
+}
+
+func TestRestoreTargetNeverTheOriginals(t *testing.T) {
+	for _, typed := range []string{"/", "/.", "/./", "/home/..", "//", "/home/me", "/home", "/home/me/x/../"} {
+		if got, bad := restoreTarget(typed, []string{"/home/me/x"}); bad == "" {
+			t.Errorf("%q accepted as %q", typed, got)
+		}
+	}
+	if got, bad := restoreTarget("/tmp/r/./", []string{"/home/me/x"}); bad != "" || got != "/tmp/r" {
+		t.Errorf("/tmp/r/./: %q %q", got, bad)
+	}
+
+	// the request carries the cleaned folder
+	m, rec := setup(t)
+	openFile(m)
+	run(press(m, "r", "f", "/home/.."))
+	run(press(m, "enter"))
+	if len(rec.sent()) != 0 {
+		t.Fatalf("restored into /home/..: %v", rec.sent())
+	}
+	run(press(m, "r", "f", "/tmp/r//", "enter"))
+	want := `/api/restore {"id":"` + id64 + `","path":"/home/me/a b.txt","target":"/tmp/r","mode":"folder"}`
 	if got := rec.sent(); len(got) != 1 || got[0] != want {
 		t.Fatalf("sent %v, want %s", got, want)
 	}

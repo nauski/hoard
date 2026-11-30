@@ -103,11 +103,18 @@ func pick(snaps []restic.Snapshot, at string) (restic.Snapshot, error) {
 		if err != nil {
 			continue
 		}
-		if f == "2006-01-02" {
+		// the bound is the end of the stated unit, exclusive: a date means
+		// that whole day, a minute that whole minute
+		switch f {
+		case "2006-01-02":
 			t = t.AddDate(0, 0, 1)
+		case time.RFC3339:
+			t = t.Add(time.Second)
+		default:
+			t = t.Add(time.Minute)
 		}
 		for _, s := range snaps { // newest first
-			if !s.Time.After(t) {
+			if s.Time.Before(t) {
 				return s, nil
 			}
 		}

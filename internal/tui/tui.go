@@ -4,6 +4,7 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -270,11 +271,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.rest.snapsChanged(m)
 	case cfgMsg:
 		if msg.err != nil {
-			m.errLine = agentapi.FailText(msg.err, "The settings could not be read", "Press 4 and ctrl-r to read them again.")
+			m.errLine = agentapi.FailText(msg.err, "The settings could not be read", "Press 4 and R to read them again.")
 			return m, nil
 		}
 		m.fold.fromConfig(msg.cfg)
 		m.set.fromConfig(msg.cfg)
+		return m, nil
+	case changedElsewhere:
+		m.note, m.errLine = "", "The settings were changed somewhere else since you opened this. Press R to load them; your unsaved changes here will be dropped."
 		return m, nil
 	case doneMsg:
 		if msg.err != nil {
@@ -330,6 +334,13 @@ func (m *Model) key(k tea.KeyMsg) tea.Cmd {
 	case "shift+tab":
 		return m.switchTab((m.tab + 3) % 4)
 	}
+	if m.st == nil {
+		m.errLine = m.stErr
+		if m.errLine == "" {
+			m.errLine = "The agent has not answered yet."
+		}
+		return nil
+	}
 	switch m.tab {
 	case tabHome:
 		return m.home.key(m, s)
@@ -365,20 +376,62 @@ func (m *Model) unsavedWhere() string {
 
 // saveAll saves every tab with changes, then runs next when all saved.
 func (m *Model) saveAll(next tea.Cmd) tea.Cmd {
-	patch := map[string]any{}
+	patch, base := map[string]any{}, map[string]json.RawMessage{}
 	if m.fold.dirty {
 		m.fold.patch(patch)
+		fields(m.fold.base, base, "paths", "excludes")
 	}
 	if m.set.dirty {
 		if !m.set.patch(m, patch) {
 			return nil
 		}
+		keys := []string{}
+		for k := range patch {
+			if k != "paths" && k != "excludes" {
+				keys = append(keys, k)
+			}
+		}
+		fields(m.set.base, base, keys...)
 	}
-	return m.save(patch, next)
+	return m.save(patch, base, next)
 }
 
-func (m *Model) save(patch map[string]any, next tea.Cmd) tea.Cmd {
+// fields copies the JSON of the named settings of c into into.
+func fields(c *agent.Config, into map[string]json.RawMessage, keys ...string) {
+	all := map[string]json.RawMessage{}
+	if c != nil {
+		raw, _ := json.Marshal(c)
+		_ = json.Unmarshal(raw, &all)
+	}
+	for _, k := range keys {
+		into[k] = all[k]
+	}
+}
+
+// changedElsewhere is a save refused because the agent's settings are no
+// longer what this UI loaded.
+type changedElsewhere struct{}
+
+// save first reads the settings again: when a field it is about to send was
+// changed somewhere else (the web page, the command line) since it was loaded
+// here, nothing is sent, so that change is not undone without a word.
+func (m *Model) save(patch map[string]any, base map[string]json.RawMessage, next tea.Cmd) tea.Cmd {
 	return m.call(15*time.Second, func(ctx context.Context, c *agentapi.Client) tea.Msg {
+		cur, err := c.Config(ctx)
+		if err != nil {
+			return doneMsg{lead: "Not saved: the settings could not be read first", tail: "Nothing was changed.", err: err}
+		}
+		now := map[string]json.RawMessage{}
+		keys := make([]string, 0, len(base))
+		for k := range base {
+			keys = append(keys, k)
+		}
+		fields(cur, now, keys...)
+		for _, k := range keys {
+			if string(now[k]) != string(base[k]) {
+				return changedElsewhere{}
+			}
+		}
 		cfg, err := c.SetConfig(ctx, patch)
 		return doneMsg{ok: "Saved. The new settings are used from the next backup.", lead: "Not saved", tail: "Nothing was changed.", err: err,
 			then: func(m *Model) tea.Cmd {
@@ -539,11 +592,12 @@ func (m *Model) helpView() string {
 		tabFolders: {{"→ ←", "open / close a folder in the tree"}, {"space", "back a folder up, or not"},
 			{"x", "skip the highlighted folder inside a backed-up one"}, {"/", "filter the tree; esc shows all"},
 			{"a / e", "type a folder / a skip rule"}, {"f", "go to the list on the right and back"},
-			{"d", "remove the highlighted entry of that list"}, {"ctrl-s", "save; nothing is sent before"}},
+			{"d", "remove the highlighted entry of that list"}, {"ctrl-s", "save; nothing is sent before"},
+			{"R", "read the settings again; unsaved changes are dropped"}},
 		tabRestore: {{"enter, ←, esc", "open a backup or folder, go back"}, {"r", "restore the highlighted file, folder or backup"},
 			{"D", "delete it from backups (asks for DELETE)"}, {"/", "find a file in every backup"}, {"R", "read the list again"}},
 		tabSettings: {{"enter, space", "change the highlighted setting"}, {"ctrl-s", "save; nothing is sent before"},
-			{"ctrl-r", "read the settings again"}},
+			{"R", "read the settings again; unsaved changes are dropped"}},
 	}[m.tab]...)
 	var b strings.Builder
 	b.WriteString(sTitle.Render("Keys on "+tabNames[m.tab]) + "\n")
