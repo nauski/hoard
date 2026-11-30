@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -219,6 +220,40 @@ func Headline(s *Status, snaps []restic.Snapshot, snapsErr string) (string, stri
 	return "Looking for the last backup…", "idle"
 }
 
+// Offsite is the labels of the offsite storages this machine's copies go to:
+// those the server assigns plus the machine's own choice, among the ones the
+// server offers. Nil means the storages are not known yet.
+func Offsite(s *Status) []string {
+	if s.OffsiteStorages == nil {
+		return nil
+	}
+	out := []string{}
+	for _, o := range s.OffsiteStorages {
+		if slices.Contains(s.OffsiteServer, o.ID) || slices.Contains(s.Config.Offsite, o.ID) {
+			out = append(out, o.Label)
+		}
+	}
+	return out
+}
+
+// offsiteWords is the Lead sentence about offsite copies, "" when not known.
+func offsiteWords(s *Status) string {
+	l := Offsite(s)
+	switch len(l) {
+	case 0:
+		if l == nil {
+			return ""
+		}
+		return "No offsite copy is set for this machine."
+	case 1:
+		return "A copy also goes offsite to " + Show(l[0]) + "."
+	}
+	for i := range l {
+		l[i] = Show(l[i])
+	}
+	return "A copy also goes offsite to " + strings.Join(l[:len(l)-1], ", ") + " and " + l[len(l)-1] + "."
+}
+
 // Lead is the sentence under the headline: where backups go and when the next one is.
 func Lead(s *Status) string {
 	var out []string
@@ -226,6 +261,9 @@ func Lead(s *Status) string {
 		out = append(out, "Backups go to "+Show(w)+".")
 	} else {
 		out = append(out, "No server address is set yet.")
+	}
+	if w := offsiteWords(s); w != "" {
+		out = append(out, w)
 	}
 	if s.NextRun != nil && !s.NextRun.IsZero() {
 		out = append(out, "Next backup: "+FmtWhen(*s.NextRun)+".")

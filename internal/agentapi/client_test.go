@@ -2,6 +2,7 @@ package agentapi
 
 import (
 	"context"
+	"github.com/nauski/hoard/internal/agent"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -95,5 +96,27 @@ func TestBesideAndWords(t *testing.T) {
 	}
 	if s := Show("a\x1b[31mb‮"); strings.ContainsAny(s, "\x1b‮") {
 		t.Errorf("show: %q", s)
+	}
+}
+
+func TestLeadOffsite(t *testing.T) {
+	two := []agent.OffsiteStorage{{ID: "a", Label: "Hetzner Box"}, {ID: "b", Label: "IDrive e2"}}
+	for _, c := range []struct {
+		name   string
+		stores []agent.OffsiteStorage
+		srv    []string
+		mine   []string
+		want   string
+	}{
+		{"one", two, []string{"a"}, nil, "A copy also goes offsite to Hetzner Box."},
+		{"two, union, unknown id ignored", two, []string{"b"}, []string{"a", "zz"}, "A copy also goes offsite to Hetzner Box and IDrive e2."},
+		{"none chosen", two, nil, nil, "No offsite copy is set for this machine."},
+		{"not known", nil, []string{"a"}, []string{"a"}, ""},
+	} {
+		s := &Status{OffsiteStorages: c.stores, OffsiteServer: c.srv}
+		s.Config.Offsite = c.mine
+		if got := offsiteWords(s); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
 	}
 }
