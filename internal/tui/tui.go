@@ -520,13 +520,17 @@ func (m *Model) hints() string {
 	default:
 		tab = m.set.hints(m)
 	}
-	return keyHints(append(tab, "?", "keys", "q", "quit")...)
+	all := keyHints(append(tab, "?", "keys", "q", "quit")...)
+	if lipgloss.Width(all) < m.w-1 {
+		return all
+	}
+	return keyHints(append([]string{"?", "all keys"}, tab...)...) // the line is cut at the end
 }
 
 func (m *Model) helpView() string {
 	rows := [][2]string{
-		{"1 2 3 4, tab, shift-tab", "switch tab (or click it)"},
-		{"↑ ↓ (k j), mouse wheel", "move in a list"},
+		{"1-4, tab", "switch tab (or click it)"},
+		{"↑↓ k j, wheel", "move in a list"},
 		{"q, ctrl-c", "quit (asks when changes are not saved)"},
 	}
 	rows = append(rows, map[int][][2]string{
@@ -544,7 +548,7 @@ func (m *Model) helpView() string {
 	var b strings.Builder
 	b.WriteString(sTitle.Render("Keys on "+tabNames[m.tab]) + "\n")
 	for _, r := range rows {
-		b.WriteString("\n" + sKey.Render(fmt.Sprintf("%-26s", r[0])) + sText.Render(r[1]))
+		b.WriteString("\n" + sKey.Render(fmt.Sprintf("%-16s", r[0])) + sText.Render(r[1]))
 	}
 	return lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(cAccent).Padding(0, 2).Render(b.String())
 }

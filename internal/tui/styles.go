@@ -101,7 +101,7 @@ func keyHints(pairs ...string) string {
 	for i := 0; i+1 < len(pairs); i += 2 {
 		out = append(out, sKey.Render(pairs[i])+" "+sHint.Render(pairs[i+1]))
 	}
-	return strings.Join(out, sHint.Render("  ·  "))
+	return strings.Join(out, sHint.Render(" · "))
 }
 
 // list keeps a cursor and the first visible row of a scrolled list.

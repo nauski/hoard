@@ -399,11 +399,11 @@ func (f *foldersTab) key(m *Model, k string) tea.Cmd {
 func (f *foldersTab) hints(m *Model) []string {
 	var out []string
 	if f.right {
-		out = []string{"↑↓", "move", "d", "remove", "f", "back to the tree"}
+		out = []string{"d", "remove", "f", "tree"}
 	} else {
-		out = []string{"→←", "open/close", "space", "back up", "x", "skip", "/", "filter", "f", "the list"}
+		out = []string{"→←", "open", "space", "back up", "x", "skip", "/", "filter", "f", "list"}
 	}
-	out = append(out, "a", "add folder", "e", "add rule")
+	out = append(out, "a", "add", "e", "add rule")
 	if f.dirty {
 		out = append(out, "ctrl-s", "save")
 	}
