@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -1191,9 +1192,10 @@ func (a *Agent) storeRun(rr RunResult) {
 	a.mu.Lock()
 	a.lastRun = rr
 	enabled, bin := a.cfg.NotifyEnabled(), a.notifyBin
+	host, paths := a.cfg.Host, append([]string(nil), a.cfg.Paths...)
 	a.mu.Unlock()
 	if enabled && bin != "" {
-		if args, ok := notifyArgs(rr); ok {
+		if args, ok := notifyArgs(rr, host, paths); ok {
 			go a.sendNotify(bin, args)
 		}
 	}
@@ -1294,16 +1296,70 @@ func (c Config) NotifyEnabled() bool { return c.NotifyDesktop == nil || *c.Notif
 // notifyArgs builds notify-send arguments for a finished run, and reports whether
 // to send. Real backups only (not restores, not user-cancels); failures — including
 // pre-flight — send a critical toast.
-func notifyArgs(rr RunResult) (args []string, ok bool) {
+func notifyArgs(rr RunResult, host string, paths []string) (args []string, ok bool) {
 	if rr.Kind != "backup" {
 		return nil, false
 	}
 	if !rr.OK && rr.Message == "cancelled" {
 		return nil, false
 	}
-	title, urgency := "Backup complete", "normal"
 	if !rr.OK {
-		title, urgency = "Backup failed", "critical"
+		body := rr.Message + "\nRun \"hoard\" or open the agent's page to see the log."
+		return []string{"-a", "hoard", "-u", "critical", "hoard: Backup failed", body}, true
 	}
-	return []string{"-a", "hoard", "-u", urgency, "hoard: " + title, rr.Message}, true
+	lines := []string{notifyFolders(paths)}
+	if s := rr.Summary; s != nil {
+		lines = append(lines,
+			fmt.Sprintf("%s files, %s. %s new, %s changed, %s new data stored.",
+				commaInt(s.TotalFiles), humanBytes(s.TotalBytes), commaInt(s.FilesNew), commaInt(s.FilesChanged), humanBytes(s.DataAddedPacked)),
+			"Took "+notifyDuration(rr.EndedAt.Sub(rr.StartedAt))+".")
+	} else {
+		lines = append(lines, rr.Message)
+	}
+	if n := len(rr.Warnings); n > 0 {
+		lines = append(lines, fmt.Sprintf("%d files could not be read.", n))
+	}
+	return []string{"-a", "hoard", "-u", "normal", "hoard: Backed up " + host, strings.Join(lines, "\n")}, true
+}
+
+// notifyFolders lists up to 4 folder base names (full path where two collide).
+func notifyFolders(paths []string) string {
+	shown := paths
+	if len(shown) > 4 {
+		shown = shown[:4]
+	}
+	count := map[string]int{}
+	for _, p := range shown {
+		count[filepath.Base(p)]++
+	}
+	names := make([]string, len(shown))
+	for i, p := range shown {
+		names[i] = filepath.Base(p)
+		if count[names[i]] > 1 {
+			names[i] = p
+		}
+	}
+	out := strings.Join(names, ", ")
+	if more := len(paths) - len(shown); more > 0 {
+		out += fmt.Sprintf(" and %d more", more)
+	}
+	return out
+}
+
+func notifyDuration(d time.Duration) string {
+	if d < time.Minute {
+		return fmt.Sprintf("%d s", int((d + 500*time.Millisecond).Seconds()))
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%d min", int((d + 30*time.Second).Minutes()))
+	}
+	return d.Round(time.Minute).String()
+}
+
+func commaInt(n int) string {
+	s := strconv.Itoa(n)
+	for i := len(s) - 3; i > 0 && s[i-1] != '-'; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
 }
