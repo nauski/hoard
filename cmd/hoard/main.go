@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/nauski/hoard/internal/cli"
+	"github.com/nauski/hoard/internal/tui"
 	"github.com/nauski/hoard/internal/version"
 )
 
@@ -31,6 +32,13 @@ func main() {
 		return
 	}
 	o.TTY, o.InTTY = isTerminal(os.Stdout), isTerminal(os.Stdin)
+	if len(args) == 0 && o.TTY && o.InTTY && !o.JSON {
+		if err := tui.Run(o.Agent); err != nil {
+			fmt.Fprintln(os.Stderr, "The terminal UI stopped:", err)
+			os.Exit(cli.ExitFailed)
+		}
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code := cli.Run(ctx, o, args, os.Stdin, os.Stdout, os.Stderr)
 	stop()

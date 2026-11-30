@@ -97,7 +97,9 @@ func FmtBytes(b uint64) string {
 	return fmt.Sprintf("%d %s", int(f+0.5), units[i])
 }
 
-func day0(t time.Time) time.Time { return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.Local) }
+func day0(t time.Time) time.Time {
+	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.Local)
+}
 
 // FmtWhen is "Today 21:00", "Yesterday 09:12", "3 Nov 21:00", "3 Nov 2025 21:00".
 func FmtWhen(t time.Time) string {
@@ -322,4 +324,26 @@ func ManagedSchedule(s *Status) string {
 		return "The server sets this machine's schedule to " + Show(m.Schedule) + ", so it cannot be changed here."
 	}
 	return ""
+}
+
+// FailText puts a failed request into words, like the web page: what failed,
+// why, and the next step.
+func FailText(err error, lead, tail string) string {
+	if Unreachable(err) {
+		return lead + ": the agent did not answer. Start it with: systemctl --user start hoard-agent"
+	}
+	reason := Show(err.Error())
+	var s string
+	switch StatusOf(err) {
+	case 409:
+		s = "Nothing was started: " + reason + ". Try again when it has finished."
+	case 502:
+		s = lead + ": " + reason + ". The agent could not reach the server's storage; check that the server is on and its address is right."
+	default:
+		s = lead + ": " + reason + "."
+	}
+	if tail != "" {
+		s += " " + tail
+	}
+	return s
 }

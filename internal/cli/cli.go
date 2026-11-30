@@ -196,7 +196,7 @@ func (e *env) paint(state, s string) string {
 	if !e.color {
 		return s
 	}
-	codes := map[string]string{"ok": "38;2;91;214;138", "warn": "38;2;242;184;75", "bad": "38;2;255;107;107", "run": "38;2;79;209;197", "muted": "38;2;159;176;192", "bold": "1"}
+	codes := map[string]string{"ok": "38;2;91;214;138", "warn": "38;2;242;184;75", "bad": "38;2;240;113;106", "run": "38;2;79;209;197", "muted": "38;2;159;176;192", "bold": "1"}
 	if c, ok := codes[state]; ok {
 		return "\x1b[" + c + "m" + s + "\x1b[0m"
 	}
@@ -208,20 +208,7 @@ func failText(err error, lead, tail string) error {
 	if agentapi.Unreachable(err) {
 		return err
 	}
-	reason := agentapi.Show(err.Error())
-	var s string
-	switch agentapi.StatusOf(err) {
-	case 409:
-		s = "Nothing was started: " + reason + ". Try again when it has finished."
-	case 502:
-		s = lead + ": " + reason + ". The agent could not reach the server's storage; check that the server is on and its address is right."
-	default:
-		s = lead + ": " + reason + "."
-	}
-	if tail != "" {
-		s += " " + tail
-	}
-	return failure(s)
+	return failure(agentapi.FailText(err, lead, tail))
 }
 
 // ask asks a yes/no question on the terminal; anything but y/yes is no.
