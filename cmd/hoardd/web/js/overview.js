@@ -83,12 +83,12 @@
     return {
       machines: machines.map(c => node(c, link("machines", c.hostname))),
       folders: folders.map(c => node(c, link("folders", c.hostname))),
-      hub: { href: "#/storage", state: Health.hubState(st), size: stats && stats.hot ? fmtBytes(stats.hot.total_size) : S.statsWaiting ? "measuring…" : "unknown",
+      hub: { href: "#/storage", state: Health.hubState(st), size: stats && stats.hot && stats.hot.measured_at ? fmtBytes(stats.hot.total_size) : sizeWords(stats && stats.hot),
         keep: keepShort(cfg.retention), offsiteAt: isHHMM(cfg.schedule.mirror) ? cfg.schedule.mirror : "", mirrorRunning: st.running === "mirror" },
       storages: (cfg.offsite || []).map(o => {
         const u = storageUsage(o.id, o.capacity_gb, stats, fc), chk = (st.jobs || {})["check@" + o.id];
         return { id: o.id, label: o.label, href: link("storage", o.id), state: storageState(o.id, st).state,
-          usedPct: u.pct, usage: u.text + (u.full ? " · " + u.full : ""),
+          usedPct: u.pct, usage: u.text + (u.full ? " · " + u.full : ""), measured: u.when,
           line2: chk ? (chk.ok ? "integrity checked " + fmtDay(chk.ended_at) : "integrity check failed " + fmtDay(chk.ended_at)) : "integrity not checked yet" };
       }),
       addHref: "#/storage/new",

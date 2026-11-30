@@ -155,22 +155,19 @@
     function attention(c) {
       const out = [], a = c.anomaly, st = S.status;
       if (a) {
-        const lock = /\block(ed)?\b/i.test(a.hold_error || "");
-        const since = ((a.hold_error || "").match(/lock was created at (\d{4}-\d\d-\d\d \d\d:\d\d)/) || [])[1];
         out.push(html`<section class="attention" aria-label="Needs a look">
           <h2>${fmtNum(a.files_before - a.files_after)} files disappeared between two backups</h2>
           <p>The backup before had ${fmtNum(a.files_before)} files; the one of ${fmtWhen(a.at)} had ${fmtNum(a.files_after)}. That is usually a changed exclude list, sometimes a folder or disk that was not mounted. ${a.held ? "The earlier backup is being kept until you decide." : "The earlier backup is not protected yet; hoard keeps trying."}</p>
-          ${!a.held && a.hold_error ? html`<p><strong>Blocked:</strong> ${lock ? "the earlier backup could not be marked as kept, because the storage is locked by a backup or job that never finished" + (since ? " (" + since + ")" : "") + "." : "the earlier backup could not be marked as kept:"} <span class="mono">${a.hold_error}</span></p>` : ""}
+          ${!a.held && a.hold_error ? html`<p><strong>Blocked:</strong> the earlier backup could not be marked as kept yet: <span class="mono">${plainMsg(a.hold_error)}</span></p>` : ""}
           <div class="actions">
             <a class="btn warn" href="${withQuery(link("restore", host, a.new_id), { compare: a.prev_id })}">See what disappeared</a>
-            ${lock ? html`<button class="btn warn" data-act="unlock">Clear the stale lock</button>` : ""}
             <button class="btn warn ghost" data-act="dismiss">It was intended, dismiss</button></div>
           ${a.held ? html`<p class="hint">Dismissing keeps the earlier backup until you release it under <a href="${link("restore", host)}">Restore files</a>.</p>` : ""}
           <p class="msg" id="anMsg"></p></section>`);
       }
       const o = (st.outcomes || {})[host];
       if (o && !o.ok) out.push(html`<section class="attention bad"><h2>The last backup failed${isZero(o.at) ? "" : " " + fmtAgo(o.at) + " (" + fmtWhen(o.at) + ")"}${o.consecutive_failures > 1 ? ", " + o.consecutive_failures + " times in a row" : ""}</h2>
-        <p class="mono">${o.message}</p><p>The machine's agent log has the details. Fix the cause there, then back up again.</p><div class="actions"><button class="btn warn" data-act="backup">Back up again</button></div>${backupNoteView()}</section>`);
+        <p class="mono">${plainMsg(o.message)}</p><p>The machine's agent log has the details. Fix the cause there, then back up again.</p><div class="actions"><button class="btn warn" data-act="backup">Back up again</button></div>${backupNoteView()}</section>`);
       if (c.stale) out.push(html`<section class="attention bad"><h2>Overdue</h2>
         <p>The last backup was ${fmtAgo(c.last_snapshot)}; the limit is ${limitText()}. Usually the machine was off or asleep, or its agent stopped. Start the agent on the machine, then press Back up now.</p><div class="actions"><button class="btn warn" data-act="backup">Back up now</button></div>${backupNoteView()}</section>`);
       if ((c.missing_paths || []).length) out.push(html`<section class="attention"><h2>A folder this server requires is not in its backups</h2>
@@ -434,11 +431,6 @@
         backupNote = { text: "The request was sent. The machine starts within a minute.", kind: "ok", link: withQuery("#/activity", { asked: host }) };
       } catch (e) { backupNote = { text: "Could not ask the machine: " + e.message, kind: "err" }; }
       paintLive();
-    });
-    v.act("unlock", async () => {
-      say($("#anMsg"), "Clearing the stale lock…");
-      try { await postJSON("/api/clients/unlock", { host }, { timeout: 0 }); await refreshStatus(); paintLive(); say($("#anMsg"), "Abandoned locks were removed. A lock that a job still running uses stays.", "ok"); }
-      catch (e) { say($("#anMsg"), "Could not clear it: " + e.message, "err"); }
     });
     v.act("dismiss", async () => {
       try { await postJSON("/api/anomaly/dismiss", { host }, { timeout: 0 }); await refreshStatus(); }

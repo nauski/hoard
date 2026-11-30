@@ -60,13 +60,13 @@
 
   function jobRow(label, j) {
     if (!j) return html`<div class="row"><span class="grow">${label}</span><span class="meta">not yet</span></div>`;
-    return html`<div class="row"><span class="grow">${label}</span><span class="meta">${fmtWhen(j.ended_at)} · ${j.ok ? "ok" : (j.message === "cancelled" ? "stopped" : "failed: " + j.message)}</span></div>`;
+    return html`<div class="row"><span class="grow">${label}</span><span class="meta">${fmtWhen(j.ended_at)} · ${j.ok ? "ok" : (j.message === "cancelled" ? "stopped" : "failed: " + plainMsg(j.message))}</span></div>`;
   }
   function reach(o, st) {
     const jobs = (st && st.jobs) || {};
     const rs = ["check", "mirror"].map(k => jobs[k + "@" + o.id]);
     const bad = rs.find(r => r && !r.ok && r.message !== "cancelled");
-    if (bad) return "could not be reached: " + bad.message;
+    if (bad) return "could not be reached: " + plainMsg(bad.message);
     const last = rs.filter(r => r && r.ok).sort((a, b) => ms(b.ended_at) - ms(a.ended_at))[0];
     return last ? "reachable · checked " + fmtDay(last.ended_at) : "not checked yet";
   }
@@ -78,10 +78,10 @@
   function usageView(o, fc) {
     const u = storageUsage(o.id, o.capacity_gb, S.stats, fc);
     if (u.pct === null) {
-      return html`<div class="msg">${u.used === null ? (S.statsWaiting ? "Measuring its size…" : "Its size is not measured yet.") : fmtBytes(u.used) + " stored."}${o.capacity_gb > 0 ? "" : html` Its size is not set: <a href="${link("storage", o.id)}">Edit</a> to add it, and a usage bar shows here.`}</div>`;
+      return html`<div class="msg">${u.used === null ? u.text : fmtBytes(u.used) + " stored."}${u.when ? html` <span class="meta">${u.when}</span>` : ""}${o.capacity_gb > 0 ? "" : html` Its size is not set: <a href="${link("storage", o.id)}">Edit</a> to add it, and a usage bar shows here.`}</div>`;
     }
     const tail = u.full === "full" ? " It is full." : u.full === "not growing" ? " It is not growing." : u.full ? " At the current growth it is " + u.full + "." : "";
-    return html`${bar(u.pct, u.text + " used", u.pct > 90 ? "bad" : u.pct > 75 ? "warn" : "")}<div class="msg">${u.text} used.${tail}</div>`;
+    return html`${bar(u.pct, u.text + " used", u.pct > 90 ? "bad" : u.pct > 75 ? "warn" : "")}<div class="msg">${u.text} used.${tail} <span class="meta">${u.when}</span></div>`;
   }
   function holdsView(o, cfg) {
     const h = holds(o.id, S.status, cfg), n = h.machines.length, f = h.folders.length;
@@ -125,8 +125,8 @@
   // ---------- #/storage ----------
   function hereCard(cfg, fc) {
     const hot = S.stats && S.stats.hot, st = S.status;
-    let size = S.statsWaiting ? "measuring…" : "size not measured yet";
-    if (hot) {
+    let size = sizeWords(hot);
+    if (hot && hot.measured_at) {
       size = fmtBytes(hot.total_size);
       if (hot.logical_size > 0) {
         const saved = Math.round((1 - hot.total_size / hot.logical_size) * 100);
@@ -136,7 +136,7 @@
     const week = fc && fc.hot_per_day > 0 ? "grows by about " + fmtBytes(fc.hot_per_day * 7) + " a week" : "";
     const ret = cfg.retention || {};
     return html`<div class="card-head">${dot("ok")}<h2>This server</h2><span class="meta">the copy on this server</span></div>
-      <div class="msg">${size}${week ? " · " + week : ""}</div>
+      <div class="msg">${size}${week ? " · " + week : ""} <span class="meta">${measured(hot)}</span></div>
       <div class="kv">
         <div><div class="cap">Stores</div>${plural(sources(st).machines.length, "machine", "machines")}</div>
         <div><div class="cap">Keep rules</div>${keepShort(ret)} · <a href="#/settings/keep">change</a>

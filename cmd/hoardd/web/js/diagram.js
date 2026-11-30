@@ -92,7 +92,7 @@ function hubHTML(m) {
     ${L.storages.map(s => html`<a class="dstore" data-state="${s.state}" href="${s.href}" style="${box(s)}">
       <div class="dstore-head">${dot(s.state)}<span class="grow">${s.label}</span></div>
       ${s.usedPct === null ? "" : bar(s.usedPct, s.usage)}
-      <div class="muted small">${s.usage}</div><div class="muted small">${s.line2}</div></a>`)}
+      <div class="muted small">${s.usage}${s.measured ? " · " + s.measured : ""}</div><div class="muted small">${s.line2}</div></a>`)}
     <a class="dadd" href="${m.addHref}" style="${box(L.add)}">+ Add an offsite storage</a>
   </div></div>
   <div class="legend"><span><i aria-hidden="true"></i>backs up to this server</span><span><i class="away" aria-hidden="true"></i>leaves the building</span><span><i class="thru" aria-hidden="true"></i>straight offsite, no local copy</span><span><i class="warn" aria-hidden="true"></i>needs a look</span></div>`;

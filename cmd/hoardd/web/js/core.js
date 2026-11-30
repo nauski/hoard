@@ -24,6 +24,12 @@ function showText(s) {
   return String(s).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,
     c => "⟨U+" + c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0") + "⟩");
 }
+// plainMsg(m): a job message in plain words. restic's "repository is locked" failure, also in
+// results stored before hoard removed stale locks by itself, becomes one sentence.
+function plainMsg(m) {
+  return /remove stale locks|repository is (already )?locked|exit status 11\b/.test(m || "")
+    ? "Another job was still using this storage, so this one did not run. hoard tries again at the next scheduled time." : m;
+}
 class Raw { constructor(s) { this.s = s; } toString() { return this.s; } }
 // raw marks constant markup written in the code. Never pass data to it.
 const raw = s => new Raw(String(s));
@@ -103,8 +109,8 @@ function emit(name) {
 }
 // statusOK: time of the last good poll; statusAlive: the last failure was an HTTP error answer, so the server is up
 const S = { status: null, running: [], statusError: "", statusAlive: false, statusOK: 0, stats: null, statsWaiting: true };
-// statsWaiting: true until the first /api/stats attempt has answered or failed (it runs restic and takes seconds);
-// a page shows "measuring…" while it is true and "unknown" afterwards.
+// stats: the sizes the server measured in the background (cheap to read); statsWaiting: true until the
+// first /api/stats attempt has answered or failed.
 // once(fn) wraps an async fn so a second call while the first has not settled does nothing.
 function once(fn) {
   let busy = false;
@@ -123,9 +129,11 @@ const refreshStatus = once(async () => {
   }
   emit("status");
 });
+let statsSeen = "";
 const refreshStats = once(async () => {
-  try { S.stats = await getJSON("/api/stats", { timeout: 0 }); } catch (e) { /* sizes are optional */ }
-  if (S.statsWaiting || S.stats) { S.statsWaiting = false; emit("stats"); }
+  try { S.stats = await getJSON("/api/stats"); } catch (e) { /* sizes are optional */ }
+  const seen = JSON.stringify(S.stats);
+  if (S.statsWaiting || seen !== statsSeen) { S.statsWaiting = false; statsSeen = seen; emit("stats"); }
 });
 function getConfig() { return getJSON("/api/config"); }
 function whenStatus() {
@@ -304,7 +312,7 @@ function storageState(id, st) {
   const jobs = (st && st.jobs) || {};
   for (const j of ["mirror", "check", "prune"]) {
     const r = jobs[j + "@" + id];
-    if (r && !r.ok && r.message !== "cancelled") return { state: "bad", why: r.message };
+    if (r && !r.ok && r.message !== "cancelled") return { state: "bad", why: plainMsg(r.message) };
   }
   return { state: "ok", why: "" };
 }
@@ -337,12 +345,18 @@ function runningNow() {
 }
 
 // ---------- storage usage ----------
+// sizeWords(st): what to say about a storage's cached size entry while it has no figure.
+function sizeWords(st) {
+  return st && st.measuring ? "Measuring its size for the first time…" : S.statsWaiting ? "measuring…" : "Its size could not be measured yet.";
+}
+// measured(st): "measured <when>" for a cached size entry, "" without a figure.
+function measured(st) { return st && st.measured_at ? "measured " + fmtWhen(st.measured_at) : ""; }
 function storageUsage(id, capacityGB, stats, forecast) {
   const st = stats && stats[id];
-  const used = st ? st.total_size : null;
+  const used = st && st.measured_at ? st.total_size : null;
   const cap = capacityGB > 0 ? capacityGB * 1e9 : 0;
   const fc = ((forecast && forecast.offsite) || []).find(o => o.id === id);
-  const out = { used, pct: null, text: used === null ? (S.statsWaiting ? "measuring…" : "size not measured yet") : fmtBytes(used) + " stored", full: "" };
+  const out = { used, pct: null, text: used === null ? sizeWords(st) : fmtBytes(used) + " stored", full: "", when: measured(st) };
   if (used !== null && cap) {
     out.pct = Math.min(100, used / cap * 100);
     out.text = fmtBytes(used) + " of " + fmtBytes(cap);
@@ -505,7 +519,7 @@ function start() {
   refreshStatus();
   refreshStats();
   setInterval(() => { if (!document.hidden) refreshStatus(); }, 5000);
-  setInterval(() => { if (!document.hidden) refreshStats(); }, 60000);
+  setInterval(() => { if (!document.hidden) refreshStats(); }, 5000);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) return;
     refreshStatus();

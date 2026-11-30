@@ -237,7 +237,7 @@
       const amount = cnt(r.bytes_added) !== null ? fmtBytes(r.bytes_added) + " added" : "";
       const cancelled = r.message === "cancelled"; // the words already say "(stopped)"
       items.push({ at: r.ended_at, ok: r.ok, cancelled, job: r.job, words: resultWords(r),
-        meta: [okTime(r.started_at) ? fmtHM(r.started_at) : "", spanOf(r.started_at, r.ended_at), amount].filter(Boolean).join(" · "), message: r.ok || cancelled ? "" : showText(r.message),
+        meta: [okTime(r.started_at) ? fmtHM(r.started_at) : "", spanOf(r.started_at, r.ended_at), amount].filter(Boolean).join(" · "), message: r.ok || cancelled ? "" : showText(plainMsg(r.message)),
         href: link("activity", jobKey(r)), hrefText: "Log" });
     });
     (snaps || []).forEach(s => {
@@ -251,7 +251,7 @@
     const failedSets = new Set(items.filter(i => !i.ok && !i.cancelled && i.job && i.job.startsWith("server-backup:")).map(i => i.job.slice(14)));
     Object.entries(st.outcomes || {}).forEach(([h, o]) => {
       if (h.startsWith("server-backup:") || failedSets.has(h) || o.ok || !okTime(o.at) || ms(o.at) < week) return;
-      items.push({ at: o.at, ok: false, words: showText(h) + "'s backup failed", meta: fmtHM(o.at), message: showText(o.message), href: link("machines", h), hrefText: "Open" });
+      items.push({ at: o.at, ok: false, words: showText(h) + "'s backup failed", meta: fmtHM(o.at), message: showText(plainMsg(o.message)), href: link("machines", h), hrefText: "Open" });
     });
     return items.sort((a, b) => ms(b.at) - ms(a.at));
   }
@@ -463,7 +463,7 @@
       if (cnt(r.bytes_added) !== null) facts.push(["Added", fmtBytes(r.bytes_added)]);
       setHTML(v.el, html`${back}<header class="page-head"><div><div class="cap">Job log</div><h1 class="title">${resultWords(r)}</h1></div></header>
         <section class="card"><div class="stats">${facts.map(f => html`<div><div class="stat-num">${f[1]}</div><div class="stat-lbl">${f[0]}</div></div>`)}</div>
-          ${r.message && r.message !== "cancelled" ? html`<p class="${r.ok ? "lead" : "msg err"}">${showText(r.message)}</p>` : ""}</section>
+          ${r.message && r.message !== "cancelled" ? html`<p class="${r.ok ? "lead" : "msg err"}">${showText(plainMsg(r.message))}</p>` : ""}</section>
         <section class="card"><div class="cap">What it wrote</div>
           ${r.output ? html`<pre class="log">${String(r.output).split("\n").map(showText).join("\n")}</pre>` : html`<p class="empty">This job stored no output.</p>`}</section>`);
     };

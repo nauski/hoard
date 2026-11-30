@@ -240,7 +240,7 @@
         const labels = m[1].split(", ");
         return [html`The backup ${op.short} is gone from this server, but ${labels.length > 1 ? "these storages still have a copy of" : "this storage still has a copy of"} it: ${storageLinks(labels)}. Deleting it again from here is not possible, because the copy on this server is gone. Open that storage's page to remove the copy there.`, "err"];
       }
-      return [html`It did not finish: ${T(j.message)}. What finished stays done; run the same delete again to finish the rest, or look at <a href="#/activity">Activity</a> for the log.`, "err"];
+      return [html`It did not finish: ${T(plainMsg(j.message))}. What finished stays done; run the same delete again to finish the rest, or look at <a href="#/activity">Activity</a> for the log.`, "err"];
     }
     // After the server's 202: show it as in progress, wait for its result, reload from the server, say what happened.
     async function follow(op, before) {

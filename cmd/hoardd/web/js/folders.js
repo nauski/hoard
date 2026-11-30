@@ -92,19 +92,17 @@
     function attention(c) {
       const out = [], a = c.anomaly, st = S.status;
       if (a) {
-        const lock = /\block(ed)?\b/i.test(a.hold_error || "");
         out.push(html`<section class="attention" aria-label="Needs a look"><h2>${fmtNum(a.files_before - a.files_after)} files disappeared between two backups</h2>
           <p>The backup before had ${fmtNum(a.files_before)} files; the one of ${fmtWhen(a.at)} had ${fmtNum(a.files_after)}${a.storage ? " (found on " + storageLabel(a.storage) + ")" : ""}. That is usually a dataset that was not mounted or a changed exclude list. ${a.held ? "The earlier backup is being kept until you decide." : "The earlier backup is not protected yet; hoard keeps trying."}</p>
-          ${!a.held && a.hold_error ? html`<p><strong>Blocked:</strong> ${lock ? "the earlier backup could not be marked as kept, because the storage is locked by a job that never finished." : "the earlier backup could not be marked as kept:"} <span class="mono">${a.hold_error}</span></p>` : ""}
+          ${!a.held && a.hold_error ? html`<p><strong>Blocked:</strong> the earlier backup could not be marked as kept yet: <span class="mono">${plainMsg(a.hold_error)}</span></p>` : ""}
           <div class="actions"><a class="btn warn" href="${withQuery(link("restore", name, a.new_id), { compare: a.prev_id })}">See what disappeared</a>
-            ${lock ? html`<button class="btn warn" data-act="unlock">Clear the stale lock</button>` : ""}
             <button class="btn warn ghost" data-act="dismiss">It was intended, dismiss</button></div>
           <p class="msg" id="anMsg"></p><div id="anAsk"></div></section>`);
       }
       failedStorages(c, st).forEach(id => {
         const j = st.jobs["server-backup:" + name + "@" + id], n = ((st.outcomes || {})["server-backup:" + name + "@" + id] || {}).consecutive_failures || 1;
         out.push(html`<section class="attention bad"><h2>It could not go offsite to ${storageLabel(id)}${n > 1 ? ", " + n + " times in a row" : ""}</h2>
-          ${j.message ? html`<p class="mono">${j.message}</p>` : html`<p>It failed without a message; <a href="#/activity">see its log under Activity</a>.</p>`}
+          ${j.message ? html`<p class="mono">${plainMsg(j.message)}</p>` : html`<p>It failed without a message; <a href="#/activity">see its log under Activity</a>.</p>`}
           <p>${/no files found/i.test(j.message || "") ? "Nothing was backed up, so the empty backup was removed; the earlier backups are untouched. " : ""}The usual cause is a folder that is not mounted (a dataset that is empty or missing here), a folder outside the source root, a folder that became a link, or a storage that cannot be reached. Check the folders below and the mounts on this server, then press Back up now.</p>
           <div class="actions"><button class="btn warn" data-act="backup">Back up now</button><span class="msg backmsg" role="status"></span></div></section>`);
       });
@@ -122,7 +120,7 @@
         ${(c.offsite || []).map(id => {
           const j = (st.jobs || {})["server-backup:" + name + "@" + id];
           const state = !j ? "idle" : !j.ok ? "bad" : /warning:/.test(j.message || "") ? "warn" : "ok";
-          const text = !j ? "not run yet" : !j.ok ? "failed: " + (j.message || "it failed without a message; see its log") : "backed up " + fmtWhen(j.ended_at) + ((j.message || "").match(/warning: (.*)$/) ? " · " + j.message.match(/warning: (.*)$/)[1] : "");
+          const text = !j ? "not run yet" : !j.ok ? "failed: " + (plainMsg(j.message) || "it failed without a message; see its log") : "backed up " + fmtWhen(j.ended_at) + ((j.message || "").match(/warning: (.*)$/) ? " · " + j.message.match(/warning: (.*)$/)[1] : "");
           return html`<div class="row">${dot(state)}<span class="grow">${storageLabel(id)}</span><span class="meta">${text}</span></div>`;
         })}
         ${(c.offsite || []).length ? "" : html`<p class="hint">No storage is ticked.</p>`}
@@ -342,11 +340,6 @@
       sel = sel.filter(x => x !== p);
       if (el.checked) addPath(p);
       paintPaths();
-    });
-    v.act("unlock", async () => {
-      say($("#anMsg"), "Clearing stale locks on its storages…");
-      try { await postJSON("/api/clients/unlock", { host: name }, { timeout: 0 }); await refreshStatus(); say($("#anMsg"), "Abandoned locks were removed. A lock that a job still running uses stays.", "ok"); }
-      catch (e) { say($("#anMsg"), "Could not clear it: " + e.message, "err"); }
     });
     v.act("dismiss", async () => {
       const c = row(), a = c.anomaly || {};
