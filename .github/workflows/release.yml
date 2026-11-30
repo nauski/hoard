@@ -51,7 +51,7 @@ jobs:
           for arch in amd64 arm64; do
             d="hoard_${V}_linux_${arch}"
             mkdir -p "dist/$d"
-            GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w" -o "dist/$d/" ./cmd/hoard-agent ./cmd/hoardd
+            GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w" -o "dist/$d/" ./cmd/hoard ./cmd/hoard-agent ./cmd/hoardd
             cp -r contrib/systemd README.md config.example.json "dist/$d/"
             tar -C dist -czf "dist/$d.tar.gz" "$d"
           done

@@ -151,6 +151,35 @@ its deletes are delegated to the server so they hit the offsite storages as well
   <img alt="Agent dashboard" src="docs/images/hoard-agent-dashboard-light.png">
 </picture>
 
+### From the terminal
+
+`hoard` operates the same agent from a shell, which is handy on a headless machine
+where the web page would need an SSH tunnel. It only talks to the running agent's
+local API (`--agent URL`, or `$HOARD_AGENT`, default `http://127.0.0.1:7420`), so
+the page, the command line and the terminal UI never disagree or start two backups.
+
+```sh
+hoard                       # full-screen terminal UI: Home, Folders, Restore, Settings
+hoard status                # last backup, next run, running job, problems
+hoard backup                # start a backup and watch it; Ctrl-C stops watching, not the backup
+hoard pause | resume | stop
+hoard folders               # what is backed up, and the skip rules
+hoard add ~/Photos          # remove PATH, exclude PATTERN, include PATTERN work the same way
+hoard schedule 21:00        # or: hoard schedule off
+hoard versions              # the backups of this machine
+hoard ls ~/Documents --at 2026-11-20
+hoard find report.pdf
+hoard restore ~/Documents/report.pdf             # next to the original, nothing overwritten
+hoard restore ~/notes --at 845ca736 --to /tmp/r  # or --inplace (asks for OVERWRITE)
+```
+
+Every command takes `--json` and then prints one JSON document. Exit codes: 0 ok,
+1 failed, 2 usage, 3 the agent is not running (`systemctl --user start hoard-agent`).
+Settings the server's dashboard decides are refused with the same sentence the page
+shows. Deleting backups is only in the terminal UI (Restore tab, `D`, then type
+`DELETE`), never in the command line, so no script can delete a backup. The Home
+Manager module installs `hoard` next to the agent.
+
 ## Watching & controlling live backups
 
 While a backup runs, the agent shows a live panel: progress with a real elapsed
