@@ -51,6 +51,11 @@
     const cfg = st.config || {}, live = st.live || {}, out = [];
     const where = serverWords(cfg);
     out.push(where ? html`Backups go to <span class="mono">${T(where)}</span>.` : html`No server address is set yet. <a href="#/settings">Set it in Settings</a>.`);
+    if (Array.isArray(st.offsite_storages)) {
+      const mine = new Set([...(st.offsite_server || []), ...(cfg.offsite || [])]);
+      const l = st.offsite_storages.filter(o => mine.has(o.id)).map(o => o.label);
+      out.push(l.length ? html`A copy also goes offsite to ${T(l.length > 1 ? l.slice(0, -1).join(", ") + " and " + l[l.length - 1] : l[0])}.` : "No offsite copy is set for this machine.");
+    }
     if (B.err && !live.running) out.push("The agent could not read the backups from the server when it last asked. The reason is shown under Restore files.");
     else if (B.at && !live.running) out.push("The list of backups was last read from the server " + fmtAgo(new Date(B.at).toISOString()) + ".");
     else if (live.running) out.push("A backup is sending data to it now.");

@@ -51,6 +51,9 @@ func (e *env) status(args []string) error {
 			"server": agentapi.ServerWords(st.Config.Repository), "next_run": st.NextRun, "problems": problems,
 			"running": st.Live.Running, "live": st.Live, "last_backup": st.LastBackup(), "backups_error": snapsErr,
 		}
+		if o := agentapi.Offsite(st); o != nil {
+			doc["offsite"] = o
+		}
 		if len(snaps) > 0 {
 			doc["newest_backup"] = snaps[0]
 		}
