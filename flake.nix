@@ -11,12 +11,13 @@
       let
         pkgs = import nixpkgs { inherit system; };
         version = pkgs.lib.fileContents ./internal/version/VERSION;
-        # No external Go modules, so nothing to vendor.
+        # The Go modules (the terminal UI's charmbracelet libraries); update
+        # the hash when go.sum changes.
         mkBin = name: pkgs.buildGoModule {
           pname = name;
           inherit version;
           src = ./.;
-          vendorHash = null;
+          vendorHash = "sha256-BcJY8b1ECwxIbq28by4ujsbEFVnUVAfXGvl61E+urNs=";
           subPackages = [ "cmd/${name}" ];
           ldflags = [ "-s" "-w" ];
           meta = with pkgs.lib; {
@@ -30,6 +31,7 @@
         packages = {
           hoardd = mkBin "hoardd";
           hoard-agent = mkBin "hoard-agent";
+          hoard = mkBin "hoard";
           default = self.packages.${system}.hoard-agent;
         };
 

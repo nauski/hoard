@@ -57,7 +57,8 @@ in {
   };
 
   config = lib.mkIf cfg.enable {
-    home.packages = [ cfg.package ];
+    # `hoard`: the command line and terminal UI that talk to this agent.
+    home.packages = [ cfg.package self.packages.${pkgs.stdenv.hostPlatform.system}.hoard ];
 
     systemd.user.services.hoard-agent = {
       Unit = {
