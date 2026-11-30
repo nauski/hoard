@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nauski/hoard/internal/config"
@@ -44,6 +45,9 @@ type Scheduler struct {
 	mu      sync.Mutex // serializes restic operations; only one runs at a time
 	running string     // name of the currently running job, "" if idle
 	waiting []Waiting  // server backups waiting for the lock, in order; guarded by mu
+	sz      sizer      // size measurements in flight; guarded by mu
+
+	sizing atomic.Bool // set by Run: size measurements may start
 
 	job liveJob // live view of the in-flight server job; own mutex, never nested with mu
 }
@@ -189,6 +193,7 @@ const lockWait = "10m"
 // so this is cheap.
 func (s *Scheduler) offsiteC(o config.Offsite) *restic.Client {
 	return restic.New(s.resticBin, o.Repo).WithRetryLock(lockWait).
+		WithLockPatience(restic.JobLockPatience).WithLabel(o.Label).
 		WithGroupByHost(s.cfg.Load().ServerFolderNames())
 }
 
@@ -213,6 +218,9 @@ func (s *Scheduler) Running() string {
 // Run starts the scheduling loop until ctx is cancelled. It ticks once a minute
 // and fires jobs whose configured time matches the current minute.
 func (s *Scheduler) Run(ctx context.Context) {
+	go s.unlockAll(ctx) // locks left by a job killed by the restart
+	s.sizing.Store(true)
+	s.measureMissing()
 	// Refresh freshness immediately so the dashboard isn't empty on boot.
 	s.RefreshClients(ctx)
 	go s.RefreshFolders(ctx) // remote listing: never blocks the loop
@@ -235,6 +243,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 			s.RefreshClients(ctx)
 			if now.Minute() == 0 {
 				go s.RefreshFolders(ctx)
+				s.measureMissing() // a storage added since, or one that failed
 			}
 			s.maybeSampleSize(ctx)
 
@@ -309,7 +318,7 @@ func (s *Scheduler) mirror(ctx context.Context) {
 
 	if len(cfg.Offsite) == 0 {
 		now := time.Now()
-		s.store.RecordJob(state.JobResult{Job: "mirror", StartedAt: now, EndedAt: now, OK: true,
+		s.record(state.JobResult{Job: "mirror", StartedAt: now, EndedAt: now, OK: true,
 			Message: "no offsite storage configured"})
 		return
 	}
@@ -379,19 +388,19 @@ func (s *Scheduler) mirrorTo(jctx, ctx context.Context, keys []string, o config.
 	case err != nil && jctx.Err() == context.Canceled:
 		res.Message = "cancelled"
 		s.log.Info("mirror cancelled", "storage", o.Label)
-		s.store.RecordJob(res)
+		s.record(res)
 		return false // skip prune; a user-initiated cancel is not a failure
 	case err != nil:
 		res.Message = err.Error()
 		s.log.Error("mirror failed", "storage", o.Label, "err", err)
-		s.store.RecordJob(res)
+		s.record(res)
 		s.alert("mirror to "+o.Label+" failed", err.Error())
 		return true
 	case copied == 0:
 		res.OK = true
 		res.Message = "nothing to mirror to " + o.Label
 		res.BytesAdded = new(uint64) // nothing copied: nothing added
-		s.store.RecordJob(res)
+		s.record(res)
 		// A storage that holds only server folder sets still needs retention.
 		if len(s.cfg.Load().ServerFoldersOn(o.ID)) == 0 {
 			return true
@@ -410,7 +419,7 @@ func (s *Scheduler) mirrorTo(jctx, ctx context.Context, keys []string, o config.
 			res.BytesAdded = &added
 		}
 	}
-	s.store.RecordJob(res)
+	s.record(res)
 	s.log.Info("mirror ok", "storage", o.Label)
 	return s.pruneOffsite(jctx, o)
 }
@@ -435,13 +444,13 @@ func (s *Scheduler) prune(ctx context.Context, cl *restic.Client, job string, ta
 		if ctx.Err() == context.Canceled {
 			res.OK = false
 			res.Message = "cancelled"
-			s.store.RecordJob(res)
+			s.record(res)
 			return false
 		}
 		res.OK = false
 		res.Message = err.Error()
 		s.log.Error(job+" failed", "err", err)
-		s.store.RecordJob(res)
+		s.record(res)
 		s.alert("retention on "+where+" failed", err.Error())
 		return true
 	}
@@ -450,7 +459,7 @@ func (s *Scheduler) prune(ctx context.Context, cl *restic.Client, job string, ta
 	if freed := parseFreed(out); freed != "" {
 		res.Message += " · freed " + freed
 	}
-	s.store.RecordJob(res)
+	s.record(res)
 	return true
 }
 
@@ -511,18 +520,18 @@ func (s *Scheduler) check(ctx context.Context) {
 			if jctx.Err() == context.Canceled {
 				res.Message = "cancelled"
 				s.log.Info("check cancelled")
-				s.store.RecordJob(res)
+				s.record(res)
 				return
 			}
 			res.Message = err.Error()
 			s.log.Error("check failed", "storage", o.Label, "err", err)
-			s.store.RecordJob(res)
+			s.record(res)
 			s.alert("integrity check of "+o.Label+" failed", err.Error())
 			continue
 		}
 		res.OK = true
 		res.Message = o.Label + " integrity verified"
-		s.store.RecordJob(res)
+		s.record(res)
 		s.log.Info("check ok", "storage", o.Label)
 	}
 }
@@ -730,33 +739,27 @@ func (s *Scheduler) hold(ctx context.Context, a *state.Anomaly, repo *restic.Cli
 	}
 }
 
-// maybeSampleSize records a repo-size sample at most once per 24h. Hot is
-// required; offsite storages are best-effort. Errors
-// sampling hot are logged and skipped so the tick never wedges.
+// maybeSampleSize records a repo-size sample at most once per 24h, from the
+// size cache (see measure). Hot is required; offsite storages without a
+// figure are left out.
 func (s *Scheduler) maybeSampleSize(ctx context.Context) {
 	if !forecast.DueForSample(s.store.LastSizeSampleAt(), time.Now(), 24*time.Hour) {
 		return
 	}
-	var hotStored int64
-	for _, k := range s.hot.Keys() {
-		st, err := s.hot.Repo(k).StatsMode(ctx, "raw-data")
-		if err != nil {
-			s.log.Warn("size sample: hot stats failed", "repo", hot.Label(k), "err", err)
-			return
-		}
-		hotStored += int64(st.TotalSize)
+	sizes := s.store.SizesSnapshot()
+	if sizes[HotKey].MeasuredAt.IsZero() {
+		return // not measured yet
 	}
-	sample := state.SizeSample{At: time.Now(), HotStored: hotStored}
+	sample := state.SizeSample{At: time.Now(), HotStored: int64(sizes[HotKey].Stored)}
 	for _, o := range s.cfg.Load().Offsite {
-		st, err := s.offsiteC(o).StatsMode(ctx, "raw-data")
-		if err != nil {
-			s.log.Warn("size sample: offsite stats failed (recording without it)", "storage", o.Label, "err", err)
+		z := sizes[o.ID]
+		if z.MeasuredAt.IsZero() {
 			continue
 		}
 		if sample.Offsite == nil {
 			sample.Offsite = map[string]int64{}
 		}
-		sample.Offsite[o.ID] = int64(st.TotalSize)
+		sample.Offsite[o.ID] = int64(z.Stored)
 	}
 	s.store.AppendSizeSample(sample)
 	s.log.Info("recorded size sample", "hot", sample.HotStored, "offsite", sample.Offsite)
@@ -819,7 +822,7 @@ func (s *Scheduler) admit(ctx context.Context, job string, wait bool, p prep) er
 			if r := recover(); r != nil {
 				msg := fmt.Sprintf("%s stopped by an internal error: %v", job, r)
 				s.log.Error(msg)
-				s.store.RecordJob(state.JobResult{Job: job, StartedAt: start, EndedAt: time.Now(), Message: msg})
+				s.record(state.JobResult{Job: job, StartedAt: start, EndedAt: time.Now(), Message: msg})
 				s.alert(job+" failed", msg)
 			}
 		}()
@@ -879,7 +882,7 @@ func (s *Scheduler) missed(job string) {
 		targets = s.cfg.Load().OffsiteIDs()
 	}
 	for _, t := range targets {
-		s.store.RecordJob(state.JobResult{Job: job, Target: t, StartedAt: now, EndedAt: now, Message: msg})
+		s.store.RecordJob(state.JobResult{Job: job, Target: t, StartedAt: now, EndedAt: now, Message: msg}) // ran nothing: nothing to measure
 	}
 	title := map[string]string{"mirror": "mirror failed", "check": "integrity check failed", "verify": "restore verification FAILED"}[job]
 	go s.alert(title, msg) // an alert can block for a long time; not the tick loop

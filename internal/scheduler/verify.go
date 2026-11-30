@@ -32,7 +32,7 @@ func (s *Scheduler) verify(ctx context.Context) {
 	start := time.Now()
 	rec := func(v state.VerifyResult, jobMsg string, jobOK bool) {
 		s.store.SetVerify(v)
-		s.store.RecordJob(state.JobResult{
+		s.record(state.JobResult{
 			Job: "verify", StartedAt: start, EndedAt: time.Now(), OK: jobOK, Message: jobMsg,
 		})
 	}

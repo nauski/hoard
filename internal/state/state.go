@@ -41,6 +41,16 @@ type SizeSample struct {
 	Offsite    map[string]int64 `json:"offsite,omitempty"`
 }
 
+// Size is the cached size of one storage ("hot" or an offsite storage id),
+// measured in the background so pages never wait for restic.
+type Size struct {
+	Stored     uint64    `json:"total_size"`             // raw-data: what the storage holds
+	Logical    uint64    `json:"logical_size,omitempty"` // restore-size: the files it restores to
+	Snapshots  int       `json:"snapshots_count"`
+	MeasuredAt time.Time `json:"measured_at"` // zero: never measured
+	Measuring  bool      `json:"measuring"`
+}
+
 // Outcome is the result of a client's most recent backup run (report-derived).
 // Kept separate from Client (which is rebuilt from snapshots each tick) so the
 // freshness refresh can't clobber it. ConsecutiveFailures is maintained server-side.
@@ -139,6 +149,7 @@ type Store struct {
 	ClientInfo     map[string]ClientInfo `json:"client_info,omitempty"`
 	LastVerify     *VerifyResult         `json:"last_verify,omitempty"`
 	SizeSamples    []SizeSample          `json:"size_samples,omitempty"`
+	Sizes          map[string]Size       `json:"sizes,omitempty"`
 }
 
 // Load reads the store from path, or returns an empty one if it doesn't exist.
@@ -162,6 +173,10 @@ func Load(path string) (*Store, error) {
 	}
 	if s.ClientOutcomes == nil {
 		s.ClientOutcomes = map[string]Outcome{}
+	}
+	for k, v := range s.Sizes {
+		v.Measuring = false // a measurement does not survive a restart
+		s.Sizes[k] = v
 	}
 	s.path = path
 	return s, nil
@@ -283,6 +298,30 @@ func (s *Store) LastSizeSampleAt() time.Time {
 		return time.Time{}
 	}
 	return s.SizeSamples[len(s.SizeSamples)-1].At
+}
+
+// UpdateSize edits the cached size of key under the lock and persists.
+func (s *Store) UpdateSize(key string, fn func(*Size)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Sizes == nil {
+		s.Sizes = map[string]Size{}
+	}
+	v := s.Sizes[key]
+	fn(&v)
+	s.Sizes[key] = v
+	s.save()
+}
+
+// SizesSnapshot returns a copy of the cached sizes.
+func (s *Store) SizesSnapshot() map[string]Size {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]Size, len(s.Sizes))
+	for k, v := range s.Sizes {
+		out[k] = v
+	}
+	return out
 }
 
 // View is a lock-free, read-only copy of the store for handlers to consume.
