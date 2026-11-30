@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/nauski/hoard/internal/config"
+	"github.com/nauski/hoard/internal/restic"
+	"github.com/nauski/hoard/internal/scheduler"
 	"maps"
 	"net/http"
 	"slices"
@@ -122,8 +124,9 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cmd := s.live.report(req.Host, req.Live, time.Now())
-	if req.LastResult != nil {
-		s.recordOutcome(req.Host, req.LastResult.OK, req.LastResult.Message)
+	if req.LastResult != nil { // a backup finished: the hot storage changed
+		s.recordOutcome(req.Host, req.LastResult.OK, restic.Plain(req.LastResult.Message))
+		s.sched.MeasureSize(scheduler.HotKey)
 	}
 	reply := map[string]any{"command": cmd}
 	if req.CheckIn {

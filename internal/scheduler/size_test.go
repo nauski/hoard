@@ -12,6 +12,7 @@ import (
 func TestMaybeSampleSizeOncePerDay(t *testing.T) {
 	s := newVerifyScheduler(t) // hot repo has one snapshot; no cold configured
 	ctx := context.Background()
+	s.measure(HotKey) // the sample is taken from the size cache
 
 	s.maybeSampleSize(ctx)
 	s.maybeSampleSize(ctx)

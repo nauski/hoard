@@ -60,7 +60,7 @@ const lockWait = "10m"
 // hot is the hot storage: the shared repo plus per-client repos.
 func (s *Server) hot() *hot.Set { return s.sched.Hot() }
 func (s *Server) offsiteClient(o config.Offsite) *restic.Client {
-	return restic.New(s.resticBin, o.Repo).WithRetryLock(lockWait).
+	return restic.New(s.resticBin, o.Repo).WithRetryLock(lockWait).WithLabel(o.Label).
 		WithGroupByHost(s.cfg.Load().ServerFolderNames())
 }
 
@@ -355,47 +355,32 @@ func (s *Server) postWebhook(ctx context.Context, url, title, body string) {
 	_ = resp.Body.Close()
 }
 
-// handleStats returns repository storage totals (deduplicated raw-data size)
-// for the hot repos and every offsite storage (keyed by id), along with logical (restore-size) for dedup ratio.
-// Somewhat expensive (reads the index), so the UI calls it infrequently.
+// handleStats returns the cached storage sizes of the hot repositories
+// ("hot") and every offsite storage (keyed by id). It never runs restic: the
+// scheduler measures in the background (see scheduler.MeasureSize). A storage
+// not measured yet is present with no measured_at.
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
-	defer cancel()
-	out := map[string]any{}
-	add := func(key, label string, c *restic.Client) {
-		st, err := c.StatsMode(ctx, "raw-data")
-		if err != nil {
-			return
-		}
-		if lg, err := c.StatsMode(ctx, "restore-size"); err == nil {
-			st.LogicalSize = lg.TotalSize
-		}
-		out[key] = struct {
-			*restic.Stats
-			Label string `json:"label"`
-		}{st, label}
+	type entry struct {
+		Stored     uint64     `json:"total_size"`
+		Logical    uint64     `json:"logical_size,omitempty"`
+		Snapshots  int        `json:"snapshots_count"`
+		MeasuredAt *time.Time `json:"measured_at,omitempty"`
+		Measuring  bool       `json:"measuring"`
+		Label      string     `json:"label"`
 	}
-	// Hot is the sum over the shared repo and every client's own repo.
-	var hotTotal restic.Stats
-	hotOK := false
-	for _, k := range s.hot().Keys() {
-		st, err := s.hot().Repo(k).StatsMode(ctx, "raw-data")
-		if err != nil {
-			continue
+	sizes := s.store.SizesSnapshot()
+	view := func(key, label string) entry {
+		z := sizes[key]
+		e := entry{Stored: z.Stored, Logical: z.Logical, Snapshots: z.Snapshots, Measuring: z.Measuring, Label: label}
+		if !z.MeasuredAt.IsZero() {
+			at := z.MeasuredAt
+			e.MeasuredAt = &at
 		}
-		hotOK = true
-		hotTotal.TotalSize += st.TotalSize
-		hotTotal.TotalFileCount += st.TotalFileCount
-		hotTotal.SnapshotsCount += st.SnapshotsCount
-		if lg, err := s.hot().Repo(k).StatsMode(ctx, "restore-size"); err == nil {
-			hotTotal.LogicalSize += lg.TotalSize
-		}
+		return e
 	}
-	if hotOK {
-		out["hot"] = &hotTotal
-	}
+	out := map[string]entry{scheduler.HotKey: view(scheduler.HotKey, "This server")}
 	for _, o := range s.cfg.Load().Offsite {
-		add(o.ID, o.Label, s.offsiteClient(o))
+		out[o.ID] = view(o.ID, o.Label)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

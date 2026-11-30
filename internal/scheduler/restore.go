@@ -88,7 +88,7 @@ func (s *Scheduler) restore(ctx context.Context, repo *restic.Client, snapID, su
 	if err != nil {
 		jr.OK = false
 		jr.Message = err.Error()
-		s.store.RecordJob(jr)
+		s.record(jr)
 		return res, err
 	}
 	jr.OK = true
@@ -97,6 +97,6 @@ func (s *Scheduler) restore(ctx context.Context, repo *restic.Client, snapID, su
 	} else {
 		jr.Message = "restored to " + target
 	}
-	s.store.RecordJob(jr)
+	s.record(jr)
 	return res, nil
 }

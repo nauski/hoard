@@ -53,6 +53,8 @@ const Health = (function () {
     const rows = Object.values((st && st.clients) || {}).sort((a, b) => a.hostname < b.hostname ? -1 : 1);
     return { machines: rows.filter(c => c.kind !== "server"), folders: rows.filter(c => c.kind === "server") };
   }
+  // a job message in plain words (plainMsg in core.js; absent when this file runs alone)
+  const plain = m => typeof plainMsg === "function" ? plainMsg(m) : m;
   function allSources(st) { const s = sources(st); return s.machines.concat(s.folders); }
   // the overdue limit of one source, in ms
   function limitMs(cfg, name) {
@@ -131,7 +133,7 @@ const Health = (function () {
     Object.entries((st && st.jobs) || {}).forEach(([k, j]) => {
       if (!failedJob(j) || k.startsWith("server-backup:")) return; // those belong to their folder set
       const base = k.split("@")[0], id = k.includes("@") ? k.slice(k.indexOf("@") + 1) : "";
-      if (["mirror", "check", "prune", "prune-hot", "verify"].includes(base)) out.push({ base, id, message: j.message || "" });
+      if (["mirror", "check", "prune", "prune-hot", "verify"].includes(base)) out.push({ base, id, message: plain(j.message) || "" });
     });
     const v = st && st.last_verify;
     if (v && !v.ok && !out.some(x => x.base === "verify")) out.push({ base: "verify", id: "", message: v.err || "" });
@@ -168,7 +170,7 @@ const Health = (function () {
       const failedTo = c.kind === "server" ? (c.offsite || []).filter(id => failedJob(jobs[copyKey(c, id)])) : [];
       if (a) {
         const kept = a.held ? "The earlier backup is being kept until you decide."
-          : a.hold_error ? (/lock/i.test(a.hold_error) ? "The earlier backup could not be protected: its storage is locked by a job that never finished." : "The earlier backup could not be protected yet.")
+          : a.hold_error ? "The earlier backup could not be protected yet."
           : "The earlier backup is not protected yet; hoard keeps trying.";
         const gone = num(a.files_before) && num(a.files_after) ? Math.max(0, a.files_before - a.files_after).toLocaleString("en-US") + " files" : "Files";
         add("warn", n + " needs a look.", gone + " disappeared between two backups. " + kept, page(c), "Review →");
@@ -183,14 +185,14 @@ const Health = (function () {
       const mine = c.offsite || [];
       if (c.kind === "server") {
         if (failedTo.length) {
-          const msgs = failedTo.map(id => jobs[copyKey(c, id)].message || "It failed without a message; see its log.");
+          const msgs = failedTo.map(id => plain(jobs[copyKey(c, id)].message) || "It failed without a message; see its log.");
           const why = new Set(msgs).size === 1 ? msgs[0] : failedTo.map((id, i) => labelOf(st, cfg, id) + ": " + msgs[i]).join(" ");
           add("bad", n + " could not go offsite to " + listOf(failedTo.map(id => labelOf(st, cfg, id))) + ".", why, page(c));
         }
         if (!mine.length) add("warn", n + " is off.", "No offsite storage is ticked for this folder set, so it is not backed up.", page(c), "Choose storages →");
       } else {
         const o = ((st && st.outcomes) || {})[n];
-        if (o && !o.ok) add("bad", n + "'s last backup failed" + (o.consecutive_failures > 1 ? " " + o.consecutive_failures + " times in a row" : "") + ".", o.message || "It failed without a message; see its log.", page(c));
+        if (o && !o.ok) add("bad", n + "'s last backup failed" + (o.consecutive_failures > 1 ? " " + o.consecutive_failures + " times in a row" : "") + ".", plain(o.message) || "It failed without a message; see its log.", page(c));
         if ((c.missing_paths || []).length) add("warn", n + " does not back up a folder this server requires: " + c.missing_paths.join(", ") + ".", "Its remote management may be off or its settings changed.", page(c));
         if (c.management_off) add("warn", n + " ignores the settings saved here.", "Remote management is off on the machine.", page(c));
         if (stores.length && !mine.length) add("warn", n + " is not offsite.", "No storage is chosen for this machine, so its backups exist only on this server.", page(c), "Choose storages →");

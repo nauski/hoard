@@ -225,12 +225,12 @@ func (s *Scheduler) serverBackupTo(ctx context.Context, set config.ServerFolders
 		res.EndedAt, res.Output = time.Now(), out
 		if ctx.Err() == context.Canceled {
 			res.Message = "cancelled"
-			s.store.RecordJob(res)
+			s.record(res)
 			s.log.Info("server backup cancelled", "set", set.Name, "storage", o.Label)
 			return true
 		}
 		res.Message = err.Error()
-		s.store.RecordJob(res)
+		s.record(res)
 		s.log.Error("server backup failed", "set", set.Name, "storage", o.Label, "err", err)
 		s.folderOutcome(set.Name, o, false, res.Message, atOnce)
 		return false
@@ -305,7 +305,7 @@ func (s *Scheduler) serverBackupTo(ctx context.Context, set config.ServerFolders
 		if r.WarningCount > 0 { // restic exit code 3: a warning, not a failure
 			res.Message += fmt.Sprintf(" · warning: %d files could not be read", r.WarningCount)
 		}
-		s.store.RecordJob(res)
+		s.record(res)
 		s.log.Info("server backup ok", "set", set.Name, "storage", o.Label)
 		s.folderOutcome(set.Name, o, true, res.Message, false)
 	}
@@ -372,6 +372,7 @@ func alertCause(msg string) string {
 // files were found): it is alerted the first time it is seen, and not again
 // while the cause (see alertCause) stays the same.
 func (s *Scheduler) folderOutcome(name string, o config.Offsite, ok bool, msg string, atOnce bool) {
+	msg = restic.Plain(msg)
 	key := state.JobKey("server-backup:"+name, o.ID)
 	prev := s.store.OutcomeFor(key)
 	n := 0

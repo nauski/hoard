@@ -284,13 +284,13 @@ func (s *Scheduler) finishPurge(start time.Time, output string, err error, okMsg
 	if err != nil {
 		res.OK = false
 		res.Message = okMsg + ": " + err.Error()
-		s.store.RecordJob(res)
+		s.record(res)
 		s.alert("purge failed", res.Message)
 		return err
 	}
 	res.OK = true
 	res.Message = okMsg
-	s.store.RecordJob(res)
+	s.record(res)
 	return nil
 }
 
@@ -299,12 +299,12 @@ func (s *Scheduler) finishDelete(start time.Time, output string, err error, okMs
 	if err != nil {
 		res.OK = false
 		res.Message = okMsg + ": " + err.Error()
-		s.store.RecordJob(res)
+		s.record(res)
 		s.alert("delete version failed", res.Message)
 		return err
 	}
 	res.OK = true
 	res.Message = okMsg
-	s.store.RecordJob(res)
+	s.record(res)
 	return nil
 }

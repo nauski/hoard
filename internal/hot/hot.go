@@ -72,7 +72,10 @@ func (h *Set) RepoConfig(key string) config.Repo {
 
 // Repo returns a restic client for key.
 func (h *Set) Repo(key string) *restic.Client {
-	return restic.New(h.bin, h.RepoConfig(key)).WithRetryLock(h.lockWait)
+	// ponytail: the API's hot calls share the jobs' lock patience; their
+	// request contexts bound it.
+	return restic.New(h.bin, h.RepoConfig(key)).WithRetryLock(h.lockWait).
+		WithLockPatience(restic.JobLockPatience).WithLabel(Label(key))
 }
 
 // Label names a repository in job messages.

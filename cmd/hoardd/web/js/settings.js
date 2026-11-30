@@ -277,7 +277,7 @@
       ${(list || []).length > 20 ? html`<div class="row"><span class="meta">and ${(list || []).length - 20} more</span></div>` : ""}</div>`;
     const offsite = j.offsite || [];
     setHTML(out, html`<div class="note"><p>Preview only: nothing was removed.</p></div>
-      ${offsite.map(o => o.error ? html`<p class="msg err">${o.label}: could not be read: ${o.error} The storage may be locked or unreachable: look at it on the <a href="#/storage">Storage page</a>.</p>`
+      ${offsite.map(o => o.error ? html`<p class="msg err">${o.label}: could not be read: ${plainMsg(o.error)} The storage may be unreachable: look at it on the <a href="#/storage">Storage page</a>.</p>`
         : html`<div><strong>${o.label}</strong>: would remove ${plural(o.count, "backup", "backups")}${o.count ? " (" + byHost(o.snapshots) + ")" : ""}${o.count ? lines(o.snapshots) : ""}</div>`)}
       ${!offsite.length ? html`<p class="empty">No offsite storage is set up, so there is nothing to preview there.</p>` : ""}
       ${j.hot_count !== undefined && j.hot_count !== null ? html`<div><strong>This server</strong>: would remove ${plural(j.hot_count, "backup", "backups")}${j.hot_count ? " (" + byHost(j.hot_snapshots) + ")" : ""}${j.hot_count ? lines(j.hot_snapshots) : ""}</div>` : ""}`);

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path"
@@ -35,6 +36,86 @@ type Client struct {
 	backupArgs  []string // extra `restic backup` flags
 	wrap        []string // command prefix for backups, e.g. nice -n 19
 	groupByHost []string // hosts whose forget groups by host only
+	// lockPatience: how long after the first "repository is locked" failure
+	// a command is retried (each retry after removing stale locks). Zero:
+	// one unlock and one retry.
+	lockPatience time.Duration
+	label        string // storage name for logs; never the repository URL
+}
+
+// WithLockPatience keeps retrying a command that fails on a locked repository
+// (removing stale locks before each attempt) until d has passed since its
+// first lock failure. Background jobs use 35 minutes: by then a lock left by a
+// killed process is stale by age and `restic unlock` removes it.
+func (c *Client) WithLockPatience(d time.Duration) *Client {
+	c.lockPatience = d
+	return c
+}
+
+// JobLockPatience is the lock patience of background jobs: longer than the 30
+// minutes after which restic treats an unrefreshed lock as stale.
+const JobLockPatience = 35 * time.Minute
+
+// WithLabel names the storage in logs (the repository URL may hold credentials).
+func (c *Client) WithLabel(label string) *Client {
+	c.label = label
+	return c
+}
+
+// ErrLocked: a command still found the repository locked after hoard removed
+// the stale locks and retried. Its text is shown to people as is.
+var ErrLocked = errors.New("Another job was still using this storage, so this one did not run. hoard tries again at the next scheduled time.")
+
+// isLocked reports whether err is restic's "repository is locked" failure:
+// exit code 11 (0.17+), or the message older versions print.
+func isLocked(err error) bool {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 11 {
+		return true
+	}
+	return err != nil && strings.Contains(err.Error(), "repository is already locked")
+}
+
+// Plain turns a stored or returned error text that is restic's lock failure
+// into ErrLocked's plain sentence; any other text is returned unchanged.
+func Plain(msg string) string {
+	if strings.Contains(msg, "remove stale locks") || strings.Contains(msg, "repository is already locked") ||
+		strings.Contains(msg, "exit status 11") || strings.Contains(msg, "repository is locked") {
+		return ErrLocked.Error()
+	}
+	return msg
+}
+
+// withLock runs one repository command (attempt). When it fails because the
+// repository is locked it removes stale locks (`restic unlock`, never
+// --remove-all, so a lock of a live process stays) and runs it again, for
+// lockPatience after the first lock failure (at least once). Still locked
+// after that: ErrLocked.
+func (c *Client) withLock(ctx context.Context, attempt func() error) error {
+	var first time.Time
+	for {
+		err := attempt()
+		if !isLocked(err) {
+			return err
+		}
+		if first.IsZero() {
+			first = time.Now()
+		} else if time.Since(first) >= c.lockPatience || ctx.Err() != nil {
+			slog.Warn("repository still locked, giving up", "storage", c.label, "err", err)
+			return ErrLocked
+		} else if c.retryLock == "" {
+			// No --retry-lock wait inside restic: do not spin.
+			select {
+			case <-ctx.Done():
+				return ErrLocked
+			case <-time.After(30 * time.Second):
+			}
+		}
+		slog.Info("repository locked, removing stale locks and trying again", "storage", c.label)
+		if _, uerr := c.run1(ctx, "unlock"); uerr != nil {
+			slog.Warn("unlock failed", "storage", c.label, "err", uerr)
+		}
+	}
 }
 
 // WithBackupArgs adds extra flags to every `restic backup` this client runs
@@ -108,8 +189,18 @@ func (c *Client) globalArgs() []string {
 	return g
 }
 
-// run executes restic with the given args and returns combined stdout.
-func (c *Client) run(ctx context.Context, args ...string) ([]byte, error) {
+// run executes restic with the given args and returns stdout, removing stale
+// locks and retrying when the repository is locked (see withLock).
+func (c *Client) run(ctx context.Context, args ...string) (out []byte, err error) {
+	err = c.withLock(ctx, func() error {
+		out, err = c.run1(ctx, args...)
+		return err
+	})
+	return out, err
+}
+
+// run1 is one attempt of run.
+func (c *Client) run1(ctx context.Context, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, c.bin, append(c.globalArgs(), args...)...)
 	cmd.Env = append(cmd.Environ(), c.env()...)
 	var out, errb bytes.Buffer
@@ -176,18 +267,24 @@ func (c *Client) CopyFrom(ctx context.Context, src config.Repo, hosts []string, 
 	for _, h := range hosts {
 		args = append(args, "--host", h)
 	}
-	cmd := exec.CommandContext(ctx, c.bin, append(c.globalArgs(), args...)...)
-	env := append(cmd.Environ(), c.env()...)
-	env = append(env, "RESTIC_FROM_PASSWORD="+src.Password)
-	env = append(env, "RESTIC_PROGRESS_FPS=1")
-	if src.S3AccessKeyID != "" {
-		// Only one repo can use AWS_* env; if the source is also S3 this needs
-		// per-repo config. For hot(local)->cold(e2) the source is local, so the
-		// destination (this client) owns the AWS_* vars set in env().
-		env = append(env, "RESTIC_FROM_REPOSITORY="+src.Repository)
-	}
-	cmd.Env = env
-	return streamRun(cmd, hooks.dispatch)
+	var out string
+	err := c.withLock(ctx, func() error {
+		cmd := exec.CommandContext(ctx, c.bin, append(c.globalArgs(), args...)...)
+		env := append(cmd.Environ(), c.env()...)
+		env = append(env, "RESTIC_FROM_PASSWORD="+src.Password)
+		env = append(env, "RESTIC_PROGRESS_FPS=1")
+		if src.S3AccessKeyID != "" {
+			// Only one repo can use AWS_* env; if the source is also S3 this needs
+			// per-repo config. For hot(local)->cold(e2) the source is local, so the
+			// destination (this client) owns the AWS_* vars set in env().
+			env = append(env, "RESTIC_FROM_REPOSITORY="+src.Repository)
+		}
+		cmd.Env = env
+		var err error
+		out, err = streamRun(cmd, hooks.dispatch)
+		return err
+	})
+	return out, err
 }
 
 // BackupResult summarizes a completed backup (parsed from restic --json).
@@ -254,7 +351,16 @@ type BackupHooks struct {
 // patterns; host overrides the snapshot hostname; tags are applied to the
 // snapshot. --verbose is passed so every file emits a verbose_status event.
 // Cancel by cancelling ctx. It parses and returns the final summary.
-func (c *Client) Backup(ctx context.Context, paths, excludes []string, host string, tags []string, hooks BackupHooks) (*BackupResult, string, error) {
+func (c *Client) Backup(ctx context.Context, paths, excludes []string, host string, tags []string, hooks BackupHooks) (res *BackupResult, out string, err error) {
+	err = c.withLock(ctx, func() error {
+		res, out, err = c.backup1(ctx, paths, excludes, host, tags, hooks)
+		return err
+	})
+	return res, out, err
+}
+
+// backup1 is one attempt of Backup.
+func (c *Client) backup1(ctx context.Context, paths, excludes []string, host string, tags []string, hooks BackupHooks) (*BackupResult, string, error) {
 	if len(paths) == 0 {
 		return nil, "", fmt.Errorf("no paths configured to back up")
 	}
@@ -420,7 +526,16 @@ type RestoreHooks struct {
 // is one of always|if-changed|if-newer|never. If verify is set, restic
 // re-reads restored files and checks their content against the repo. Cancel
 // via ctx.
-func (c *Client) Restore(ctx context.Context, snapID, subpath, target, overwrite string, verify bool, hooks RestoreHooks) (*RestoreResult, string, error) {
+func (c *Client) Restore(ctx context.Context, snapID, subpath, target, overwrite string, verify bool, hooks RestoreHooks) (res *RestoreResult, out string, err error) {
+	err = c.withLock(ctx, func() error {
+		res, out, err = c.restore1(ctx, snapID, subpath, target, overwrite, verify, hooks)
+		return err
+	})
+	return res, out, err
+}
+
+// restore1 is one attempt of Restore.
+func (c *Client) restore1(ctx context.Context, snapID, subpath, target, overwrite string, verify bool, hooks RestoreHooks) (*RestoreResult, string, error) {
 	if target == "" {
 		return nil, "", fmt.Errorf("no restore target")
 	}
@@ -523,9 +638,19 @@ func (c *Client) Check(ctx context.Context, readDataSubset string, hooks StreamH
 	if readDataSubset != "" {
 		args = append(args, "--read-data-subset", readDataSubset)
 	}
-	cmd := exec.CommandContext(ctx, c.bin, append(c.globalArgs(), args...)...)
-	cmd.Env = append(cmd.Environ(), c.env()...)
-	return streamRun(cmd, hooks.dispatch)
+	return c.stream(ctx, args, hooks)
+}
+
+// stream runs a long command through streamRun, retrying on a locked
+// repository (see withLock).
+func (c *Client) stream(ctx context.Context, args []string, hooks StreamHooks) (out string, err error) {
+	err = c.withLock(ctx, func() error {
+		cmd := exec.CommandContext(ctx, c.bin, append(c.globalArgs(), args...)...)
+		cmd.Env = append(cmd.Environ(), c.env()...)
+		out, err = streamRun(cmd, hooks.dispatch)
+		return err
+	})
+	return out, err
 }
 
 // retentionArgs builds the --keep-* flags for a retention policy.
@@ -620,9 +745,7 @@ func (c *Client) ForgetPrune(ctx context.Context, r config.Retention, hooks Stre
 	}
 	var out strings.Builder
 	stream := func(args []string) error {
-		cmd := exec.CommandContext(ctx, c.bin, append(c.globalArgs(), args...)...)
-		cmd.Env = append(cmd.Environ(), c.env()...)
-		o, err := streamRun(cmd, hooks.dispatch)
+		o, err := c.stream(ctx, args, hooks)
 		out.WriteString(o)
 		out.WriteString("\n")
 		return err
@@ -681,8 +804,9 @@ type Stats struct {
 
 // StatsMode returns repo size stats for a restic --mode (e.g. "raw-data" for the
 // deduplicated stored size, "restore-size" for the logical size).
+// --no-lock: reading a size never waits for or takes a lock.
 func (c *Client) StatsMode(ctx context.Context, mode string) (*Stats, error) {
-	out, err := c.run(ctx, "stats", "--json", "--mode", mode)
+	out, err := c.run(ctx, "stats", "--json", "--no-lock", "--mode", mode)
 	if err != nil {
 		return nil, err
 	}
@@ -806,6 +930,11 @@ func (c *Client) ListFiles(ctx context.Context, snapID string) ([]LsEntry, error
 // w, for downloads. For a directory restic would emit a tar; we only expose it
 // for files in the UI.
 func (c *Client) Dump(ctx context.Context, snapID, filePath string, w io.Writer) error {
+	return c.withLock(ctx, func() error { return c.dump1(ctx, snapID, filePath, w) })
+}
+
+// dump1 is one attempt of Dump; a locked repository fails before any byte is written.
+func (c *Client) dump1(ctx context.Context, snapID, filePath string, w io.Writer) error {
 	cmd := exec.CommandContext(ctx, c.bin, append(c.globalArgs(), "dump", snapID, filePath)...)
 	cmd.Env = append(cmd.Environ(), c.env()...)
 	var errb bytes.Buffer
@@ -900,7 +1029,7 @@ func (c *Client) ForgetSnapshot(ctx context.Context, snapID string) (string, err
 // default behavior, which only clears stale locks — a lock held by a live
 // process (an in-flight backup) is left alone.
 func (c *Client) Unlock(ctx context.Context) error {
-	_, err := c.run(ctx, "unlock")
+	_, err := c.run1(ctx, "unlock")
 	return err
 }
 
