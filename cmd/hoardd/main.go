@@ -49,6 +49,7 @@ func main() {
 		level = slog.LevelDebug
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	slog.SetDefault(log) // the restic client logs its automatic unlocks here
 
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
