@@ -133,10 +133,12 @@ const Health = (function () {
     Object.entries((st && st.jobs) || {}).forEach(([k, j]) => {
       if (!failedJob(j) || k.startsWith("server-backup:")) return; // those belong to their folder set
       const base = k.split("@")[0], id = k.includes("@") ? k.slice(k.indexOf("@") + 1) : "";
-      if (["mirror", "check", "prune", "prune-hot", "verify"].includes(base)) out.push({ base, id, message: plain(j.message) || "" });
+      // a result without a storage id is from before storages had ids: any per-storage result of the same job replaces it
+      if (!id && Object.keys(st.jobs).some(o => o.startsWith(base + "@"))) return;
+      if (["mirror", "check", "prune", "prune-hot", "verify"].includes(base)) out.push({ base, id, at: j.ended_at, message: plain(j.message) || "" });
     });
     const v = st && st.last_verify;
-    if (v && !v.ok && !out.some(x => x.base === "verify")) out.push({ base: "verify", id: "", message: v.err || "" });
+    if (v && !v.ok && !out.some(x => x.base === "verify")) out.push({ base: "verify", id: "", at: v.time, message: v.err || "" });
     return out;
   }
   function hubState(st) {
@@ -175,7 +177,10 @@ const Health = (function () {
         const gone = num(a.files_before) && num(a.files_after) ? Math.max(0, a.files_before - a.files_after).toLocaleString("en-US") + " files" : "Files";
         add("warn", n + " needs a look.", gone + " disappeared between two backups. " + kept, page(c), "Review →");
       }
-      if (c.stale) {
+      if (c.stale && c.kind === "server" && !c.schedule) {
+        // no time set: nothing is late, it runs only by hand (machines: an empty schedule only means "not known", so they keep the old words)
+        add("bad", n + " has no time set, so it runs only when you press Back up now.", "Set a time on its page.", page(c), "Set a time →");
+      } else if (c.stale) {
         const lim = dur(((cfg.schedule || {}).stale_after_hosts || {})[n]) || dur((cfg.schedule || {}).stale_after);
         const since = zero(c.last_snapshot) ? "It has never finished a backup" : "Its last backup was " + hoursAgo(now, c.last_snapshot);
         add("bad", n + " is overdue.", since + (lim ? "; the limit is " + hoursText(lim) : "") + ". " + (c.kind === "server" ? "Usually its folders were not reachable or its runs failed." : "Usually the machine was off or its agent stopped."), page(c));
@@ -209,7 +214,9 @@ const Health = (function () {
     });
     cur = "";
     serverJobs(st).forEach(f => {
-      const w = FAIL_WORDS[f.base](f.id ? labelOf(st, cfg, f.id) : "");
+      let w = FAIL_WORDS[f.base](f.id ? labelOf(st, cfg, f.id) : "");
+      const t = !zero(f.at) && typeof fmtWhen === "function" ? fmtWhen(f.at) : ""; // core.js's formatter (absent when this file runs alone)
+      if (t) w = w.replace(/\.$/, /^(Today|Yesterday) /.test(t) ? " " + t.toLowerCase().replace(" ", " at ") + "." : " on " + t + ".");
       add(f.base === "check" || f.base === "prune" ? "warn" : "bad", w, f.message || "It failed without a message; see its log.", "#/activity", "Open the log →");
     });
     if (stores.length && !cfg.recovery_kit_ack) add("warn", "Your recovery kit is out of date.", "Without it the offsite copies cannot be read if this server is lost.", "#/settings/kit", "Download it →");

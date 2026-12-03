@@ -125,6 +125,12 @@
     return item.kind === "server" ? "server|" + baseOf(item) + "|" + ((item.view && item.view.target) || "") + "|" + t : "client|" + item.host + "|" + t;
   }
 
+  // The folder set or machine a backup run belongs to: {c: its status row, thing}; null for other jobs.
+  function backupOf(item) {
+    const clients = (S.status && S.status.clients) || {}, b = baseOf(item);
+    if (item.kind === "server" && b.startsWith("server-backup:")) return { c: clients[b.slice(14)], thing: "set" };
+    return isMachineBackup(item) ? { c: clients[item.host], thing: "machine" } : null;
+  }
   function counters(item) {
     const out = [], v = item.view, L = item.live, p = (L && L.progress) || {}, el = elapsedOf(item);
     out.push({ num: item.percent !== null ? Math.round(item.percent) + "%" : "—",
@@ -137,7 +143,7 @@
       if (cnt(v.packs_total) > 0) out.push({ num: dash(v.packs_done, fmtNum), lbl: v.unit === "files" ? "of " + fmtNum(v.packs_total) + " files read" : "of " + fmtNum(v.packs_total) + " " + showText(v.unit || "parts") });
       if (cnt(v.bytes_done) > 0) { bytes = v.bytes_done; out.push({ num: fmtBytes(v.bytes_done), lbl: cnt(v.bytes_total) > 0 ? "of " + fmtBytes(v.bytes_total) + " read" : "read so far" }); }
     }
-    if (bytes && known(el) && el >= 5) out.push({ num: fmtRate(Math.round(bytes / el)), lbl: "average speed" }); // a few seconds of data first
+    if (bytes && known(el) && el >= 5) out.push({ num: fmtRate(Math.round(bytes / el)), lbl: "reading speed" }); // a few seconds of data first
     if (item.kind === "client") {
       if (cnt(p.error_count) !== null) out.push({ num: fmtNum(p.error_count), lbl: "files it could not read" });
       else out.push({ num: fmtNum((L.activity || []).filter(l => String(l).startsWith("error ")).length), lbl: "files it could not read (at least)" });
@@ -175,8 +181,8 @@
     if (host) d.dataset.host = host;
     setHTML(d, html`<header class="page-head run-head"></header>
       <div class="ask"></div><p class="msg" data-msg role="status"></p>
-      <section class="card" aria-label="Progress"><div class="run-bar"></div><div class="stats run-stats"></div><p class="hint run-time"></p></section>
-      <section class="card" aria-label="Files being read"><div class="card-head run-tools"></div><div class="log" aria-live="off"></div><p class="hint"><span class="run-hint"></span> <span class="run-sel"></span></p></section>`);
+      <section class="card" aria-label="Progress"><div class="run-bar"></div><p class="hint run-first"></p><div class="stats run-stats"></div><p class="hint run-time"></p></section>
+      <section class="card" aria-label="Files being read"><div class="card-head run-tools"></div><div class="log" aria-live="off"></div><p class="hint run-new"></p><p class="hint"><span class="run-hint"></span> <span class="run-sel"></span></p></section>`);
     return d;
   }
   const cardOf = (box, key) => $$("[data-run]", box).find(e => e.dataset.run === key);
@@ -215,6 +221,10 @@
       setHTMLIfChanged($(".run-time", el), html`${sec !== null ? "Running for " + fmtDur(sec) + "." : ""}${item.kind === "server" && !item.view ? " This job does not report its progress." : ""}`);
       if (!el._tools) { el._tools = true; setHTML($(".run-tools", el), toolsHTML(item, st)); } // drawn once: the controls keep keyboard focus
       setHTMLIfChanged($(".run-hint", el), html`${hintHTML(item)}`);
+      const bk = backupOf(item);
+      // the status row tells whether an earlier backup exists; without the row nothing is claimed
+      setHTMLIfChanged($(".run-first", el), html`${bk && bk.c && isZero(bk.c.last_snapshot) ? "First backup of this " + bk.thing + ": every file is listed as new, and it reads every file once." : ""}`);
+      setHTMLIfChanged($(".run-new", el), html`${bk ? "new = not in the previous backup of this " + bk.thing + ". Only data the storage does not have yet is sent; how much is shown when the run finishes." : ""}`);
       repaintStream(el, item, st);
     });
   }
