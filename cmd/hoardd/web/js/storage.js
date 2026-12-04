@@ -72,7 +72,14 @@
   }
   function statusLines(o) {
     const jobs = (S.status && S.status.jobs) || {};
-    return html`<div class="rows">${jobRow("Last copy from the machines", jobs["mirror@" + o.id])}${jobRow("Last integrity check", jobs["check@" + o.id])}${jobRow("Old backups last removed", jobs["prune@" + o.id])}</div>`;
+    return html`<div class="rows">${jobRow("Last copy from the machines", jobs["mirror@" + o.id])}${jobRow("Last integrity check", jobs["check@" + o.id])}${restoreRow(o.id)}${jobRow("Old backups last removed", jobs["prune@" + o.id])}</div>`;
+  }
+  // The last test restore from storage id ("hot" = this server's copy), with its result in words.
+  function restoreRow(id) {
+    const j = ((S.status && S.status.jobs) || {})["verify@" + id];
+    if (!j) return html`<div class="row"><span class="grow">Last test restore</span><span class="meta">not yet</span></div>`;
+    const words = j.message === "cancelled" ? "stopped" : j.ok ? plainMsg(j.message) : "failed: " + plainMsg(j.message);
+    return html`<div class="row"><span class="grow">Last test restore</span><span class="meta">${fmtWhen(j.ended_at)} · ${words}</span></div>`;
   }
   // The bar only with a known size; without one the size is told in words.
   function usageView(o, fc) {
@@ -142,7 +149,8 @@
         <div><div class="cap">Keep rules</div>${keepShort(ret)} · <a href="#/settings/keep">change</a>
           <div class="hint">${ret.apply_to_hot ? "Old backups are removed here too." : "Every backup stays here; the keep rules apply offsite."}</div></div>
         <div><div class="cap">Address</div><span class="mono">${cfg.hot_repo}</span></div>
-        <div><div class="cap">Encryption password</div>${cfg.hot_password_set ? "encryption password set" : "not set"}</div></div>`;
+        <div><div class="cap">Encryption password</div>${cfg.hot_password_set ? "encryption password set" : "not set"}</div></div>
+      <div class="rows">${restoreRow("hot")}</div>`;
   }
   function storageCard(o, cfg, fc) {
     const state = storageState(o.id, S.status).state, m = ui.msgs[o.id];
@@ -171,7 +179,7 @@
     refreshStats();
     setHTML(v.el, html`<header class="page-head"><div><h1 class="title">Storage</h1>
         <p class="lead">Places outside this building that keep a copy. Which machine goes where is set on the machine's own page.</p></div>
-        <div class="actions"><button class="btn pri" data-act="mirror">Send machines offsite now</button><button class="btn" data-act="check">Check every storage now</button></div></header>
+        <div class="actions"><button class="btn pri" data-act="mirror">Send machines offsite now</button><button class="btn" data-act="check">Check every storage now</button><button class="btn" data-act="verify">Test a restore now</button></div></header>
       <p class="msg" id="stMsg" role="status"></p>
       <div id="stBanner"></div>
       <section class="card" id="stHere" aria-label="This server"></section>
@@ -193,6 +201,7 @@
     };
     v.act("mirror", guard("mirror", start("mirror")));
     v.act("check", guard("check", start("check")));
+    v.act("verify", guard("verify", start("verify")));
     v.act("test", el => guard("test" + el.dataset.id, async () => {
       const id = el.dataset.id;
       ui.msgs[id] = { text: "Testing…", kind: "" };

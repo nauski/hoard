@@ -183,6 +183,8 @@ type Schedule struct {
 	Verify string `json:"verify"`
 	// CheckWeekday, if set (0=Sun..6=Sat), restricts Check to that weekday.
 	CheckWeekday *int `json:"check_weekday"`
+	// VerifyWeekday, if set (0=Sun..6=Sat), restricts Verify to that weekday.
+	VerifyWeekday *int `json:"verify_weekday"`
 	// StaleAfter marks a client repo stale if no new snapshot within this window.
 	StaleAfter Duration `json:"stale_after"`
 	// StaleAfterHosts overrides StaleAfter per hostname (e.g. an hourly host: "3h").
@@ -339,7 +341,12 @@ func Load(path string) (*Config, error) {
 		Alert:      Alert{OnFailure: true, FailureThreshold: 3},
 		Anomaly:    Anomaly{Files: 10000, Percent: 50},
 	}
-	if path != "" {
+	if path == "" {
+		// A new config tests restores weekly, Sunday 05:00. A config file keeps
+		// what it says: an empty time there stays off (the dashboard says so).
+		sunday := 0
+		c.Schedule.Verify, c.Schedule.VerifyWeekday = "05:00", &sunday
+	} else {
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			return nil, fmt.Errorf("read config: %w", err)

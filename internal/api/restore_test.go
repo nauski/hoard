@@ -116,7 +116,7 @@ func TestHandleRestore_RejectsConcurrent(t *testing.T) {
 
 func TestStatusIncludesLastVerify(t *testing.T) {
 	srv, _ := newRestoreServer(t)
-	srv.store.SetVerify(state.VerifyResult{Time: time.Now(), OK: true, Client: "vhost", File: "/a.txt", Bytes: 5})
+	srv.store.SetVerify(state.VerifyResult{Time: time.Now(), OK: true, Client: "vhost", File: "/a.txt", Bytes: 5}, nil)
 	req := httptest.NewRequest(http.MethodGet, "/api/status", nil)
 	w := httptest.NewRecorder()
 	srv.handleStatus(w, req)

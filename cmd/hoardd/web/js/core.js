@@ -261,7 +261,7 @@ function jobWords(base, where, form) {
     prune: { now: "Removing old backups" + on, done: "Old backups removed" + on, failed: "Removing old backups" + on + " failed", due: "Removing old backups" },
     "prune-hot": { now: "Removing old backups on this server", done: "Old backups removed on this server", failed: "Removing old backups on this server failed", due: "Removing old backups on this server" },
     check: { now: "Checking " + (where || "the offsite storages"), done: (where || "Offsite storage") + " checked", failed: "Checking " + (where || "offsite storage") + " failed", due: "Integrity check" },
-    verify: { now: "Running a test restore", done: "Test restore passed", failed: "Test restore failed", due: "Test restore" },
+    verify: { now: "Test restore from " + (where || "every storage"), done: "Test restore from " + (where || "every storage") + " passed", failed: "Test restore from " + (where || "a storage") + " failed", due: "Test restore" },
     restore: { now: "Restoring files", done: "Files restored", failed: "Restoring files failed", due: "Restoring files" },
     purge: { now: "Deleting files from backups", done: "Files deleted from backups", failed: "Deleting files from backups failed", due: "Deleting files" },
     "delete-version": { now: "Deleting a backup", done: "Backup deleted", failed: "Deleting a backup failed", due: "Deleting a backup" },
@@ -270,6 +270,7 @@ function jobWords(base, where, form) {
   return w ? (w[form] || w.now) : String(base || "A job");
 }
 function storageLabel(id) {
+  if (id === "hot") return "this server's copy"; // the test restore's result for the copy here
   const o = ((S.status && S.status.offsite) || []).find(x => x.id === id);
   return o ? o.label : id;
 }

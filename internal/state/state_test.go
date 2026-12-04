@@ -16,7 +16,7 @@ func TestSetVerifyRoundTrips(t *testing.T) {
 	if v := s.Snapshot().LastVerify; v != nil {
 		t.Fatalf("expected nil LastVerify initially, got %+v", v)
 	}
-	s.SetVerify(VerifyResult{Time: time.Now(), OK: true, Client: "host", File: "/a.txt", Bytes: 11})
+	s.SetVerify(VerifyResult{Time: time.Now(), OK: true, Client: "host", File: "/a.txt", Bytes: 11}, nil)
 	v := s.Snapshot().LastVerify
 	if v == nil || !v.OK || v.Client != "host" {
 		t.Fatalf("unexpected LastVerify: %+v", v)

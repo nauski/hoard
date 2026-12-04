@@ -61,14 +61,32 @@ type Outcome struct {
 	At                  time.Time `json:"at"`
 }
 
-// VerifyResult records the most recent restore fire-drill.
+// VerifyResult records the most recent test restore. Since 0.44 it is the
+// run's summary (Client and File stay empty); VerifyItems has the details.
 type VerifyResult struct {
-	Time   time.Time `json:"time"`
-	OK     bool      `json:"ok"`
-	Client string    `json:"client"`
-	File   string    `json:"file"`
-	Bytes  uint64    `json:"bytes"`
-	Err    string    `json:"err,omitempty"`
+	Time    time.Time `json:"time"`
+	OK      bool      `json:"ok"`
+	Client  string    `json:"client"`
+	File    string    `json:"file"`
+	Bytes   uint64    `json:"bytes"`
+	Err     string    `json:"err,omitempty"`
+	Summary string    `json:"summary,omitempty"`
+}
+
+// VerifyItem is the test restore of one source on one storage: Storage is
+// the storage id ("hot" for this server's copy), Version the version tested.
+// Matched counts the files that equal the live original (folder sets only).
+// Note says why nothing was tested ("no backup here yet").
+type VerifyItem struct {
+	Storage string `json:"storage"`
+	Source  string `json:"source"`
+	Version string `json:"version,omitempty"`
+	Files   int    `json:"files"`
+	Bytes   uint64 `json:"bytes"`
+	Matched int    `json:"matched"`
+	OK      bool   `json:"ok"`
+	Error   string `json:"error,omitempty"`
+	Note    string `json:"note,omitempty"`
 }
 
 // Client is the freshness view of one host that pushes to the hot repo.
@@ -148,6 +166,7 @@ type Store struct {
 	ClientOutcomes map[string]Outcome    `json:"client_outcomes"`
 	ClientInfo     map[string]ClientInfo `json:"client_info,omitempty"`
 	LastVerify     *VerifyResult         `json:"last_verify,omitempty"`
+	VerifyItems    []VerifyItem          `json:"verify_items,omitempty"`
 	SizeSamples    []SizeSample          `json:"size_samples,omitempty"`
 	Sizes          map[string]Size       `json:"sizes,omitempty"`
 }
@@ -261,11 +280,12 @@ func (s *Store) OutcomeFor(host string) Outcome {
 	return s.ClientOutcomes[host]
 }
 
-// SetVerify records the latest restore-verification result and persists.
-func (s *Store) SetVerify(r VerifyResult) {
+// SetVerify records the latest test restore (summary and details) and persists.
+func (s *Store) SetVerify(r VerifyResult, items []VerifyItem) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.LastVerify = &r
+	s.VerifyItems = items
 	s.save()
 }
 
@@ -331,6 +351,7 @@ type View struct {
 	LastByJob      map[string]JobResult `json:"last_by_job"`
 	ClientOutcomes map[string]Outcome   `json:"client_outcomes"`
 	LastVerify     *VerifyResult        `json:"last_verify,omitempty"`
+	VerifyItems    []VerifyItem         `json:"verify_items,omitempty"`
 }
 
 // Snapshot returns a deep-ish copy safe for read-only handlers.
@@ -342,6 +363,7 @@ func (s *Store) Snapshot() View {
 		Clients:        make(map[string]Client, len(s.Clients)),
 		LastByJob:      make(map[string]JobResult, len(s.LastByJob)),
 		ClientOutcomes: make(map[string]Outcome, len(s.ClientOutcomes)),
+		VerifyItems:    append([]VerifyItem(nil), s.VerifyItems...),
 	}
 	for k, v := range s.Clients {
 		cp.Clients[k] = v

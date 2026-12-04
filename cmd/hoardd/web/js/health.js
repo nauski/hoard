@@ -64,6 +64,7 @@ const Health = (function () {
   const copyKey = (c, id) => c.kind === "server" ? "server-backup:" + c.hostname + "@" + id : "mirror@" + id;
   const failedJob = j => j && !j.ok && j.message !== "cancelled";
   const labelOf = (st, cfg, id) => {
+    if (id === "hot") return "this server's copy"; // the test restore's result for the copy here
     const o = ((cfg && cfg.offsite) || []).concat((st && st.offsite) || []).find(x => x.id === id);
     return o && o.label ? o.label : id;
   };
@@ -151,7 +152,7 @@ const Health = (function () {
     check: w => "The integrity check of " + (w || "the offsite storage") + " failed.",
     prune: w => "Removing old backups on " + (w || "an offsite storage") + " failed.",
     "prune-hot": () => "Removing old backups on this server failed.",
-    verify: () => "The last test restore failed.",
+    verify: w => "The last test restore" + (w ? " from " + w : "") + " failed.",
   };
 
   // One entry per open problem: {level, strong, text, href, go}. Plain strings.
@@ -219,6 +220,7 @@ const Health = (function () {
       if (t) w = w.replace(/\.$/, /^(Today|Yesterday) /.test(t) ? " " + t.toLowerCase().replace(" ", " at ") + "." : " on " + t + ".");
       add(f.base === "check" || f.base === "prune" ? "warn" : "bad", w, f.message || "It failed without a message; see its log.", "#/activity", "Open the log →");
     });
+    if (!(cfg.schedule || {}).verify) add("warn", "Test restores are off.", "Set a time under Settings → Nightly schedule.", "#/settings/schedule", "Set a time →");
     if (stores.length && !cfg.recovery_kit_ack) add("warn", "Your recovery kit is out of date.", "Without it the offsite copies cannot be read if this server is lost.", "#/settings/kit", "Download it →");
     if (!st.auth_enabled) add("warn", "The dashboard has no password.", "Anyone who can reach this page can read and delete every backup.", "#/settings/login", "Set one →");
     return out.filter(p => p.level === "bad").concat(out.filter(p => p.level !== "bad")); // most serious first
@@ -281,7 +283,7 @@ const Health = (function () {
     const s = cfg.schedule || {};
     if (isHHMM(s.mirror)) add(s.mirror, "Machines go offsite", "away");
     if (isHHMM(s.check)) add(s.check, "Integrity check" + (Number.isInteger(s.check_weekday) && s.check_weekday >= 0 && s.check_weekday <= 6 ? " (" + DAYNAMES[s.check_weekday] + "s)" : ""), "here");
-    if (isHHMM(s.verify)) add(s.verify, "Test restore", "here");
+    if (isHHMM(s.verify)) add(s.verify, "Test restore" + (Number.isInteger(s.verify_weekday) && s.verify_weekday >= 0 && s.verify_weekday <= 6 ? " (" + DAYNAMES[s.verify_weekday] + "s)" : ""), "here");
     (cfg.server_folders || []).forEach(f => {
       if (!(f.storages || []).length) return;
       if (isHHMM(f.schedule)) add(f.schedule, f.name + " goes offsite", "away"); else unplaced.push(f.name);

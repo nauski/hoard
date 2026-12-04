@@ -24,7 +24,7 @@ func NextJob(c *config.Config, now time.Time) *NextRun {
 	cands := []cand{
 		{"mirror", "", c.Schedule.Mirror, nil},
 		{"check", "", c.Schedule.Check, c.Schedule.CheckWeekday},
-		{"verify", "", c.Schedule.Verify, nil},
+		{"verify", "", c.Schedule.Verify, c.Schedule.VerifyWeekday},
 	}
 	for _, f := range c.ServerFolders {
 		if len(f.Storages) > 0 {

@@ -18,7 +18,7 @@ const good = () => ({
     jobs: { "mirror@a": job("mirror", "a", 8, true, { bytes_added: 5 }), "server-backup:docs@a": job("server-backup:docs", "a", 7, true, { bytes_added: 7 }) },
     offsite: [{ id: "a", label: "Cloud A" }], outcomes: {}, auth_enabled: true, private_repos: true,
   },
-  config: { offsite: [{ id: "a", label: "Cloud A" }], recovery_kit_ack: true, schedule: { mirror: "02:00", stale_after: "26h0m0s" }, server_folders: [{ name: "docs", schedule: "03:00", storages: ["a"] }] },
+  config: { offsite: [{ id: "a", label: "Cloud A" }], recovery_kit_ack: true, schedule: { mirror: "02:00", verify: "05:00", stale_after: "26h0m0s" }, server_folders: [{ name: "docs", schedule: "03:00", storages: ["a"] }] },
   history: [], now: NOW, statusError: "", statusOK: NOW,
 });
 const cases = [];
