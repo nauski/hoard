@@ -251,11 +251,11 @@ func (s *Scheduler) Run(ctx context.Context) {
 				lastFired = stamp
 				s.runScheduled(ctx, "mirror", now)
 			}
-			if s.cfg.Load().Schedule.Check == hhmm && s.weekdayOK(now) {
+			if s.cfg.Load().Schedule.Check == hhmm && weekdayOK(s.cfg.Load().Schedule.CheckWeekday, now) {
 				lastFired = stamp
 				s.runScheduled(ctx, "check", now)
 			}
-			if s.cfg.Load().Schedule.Verify == hhmm {
+			if s.cfg.Load().Schedule.Verify == hhmm && weekdayOK(s.cfg.Load().Schedule.VerifyWeekday, now) {
 				lastFired = stamp
 				s.runScheduled(ctx, "verify", now)
 			}
@@ -271,11 +271,9 @@ func (s *Scheduler) Run(ctx context.Context) {
 	}
 }
 
-func (s *Scheduler) weekdayOK(now time.Time) bool {
-	if s.cfg.Load().Schedule.CheckWeekday == nil {
-		return true
-	}
-	return int(now.Weekday()) == *s.cfg.Load().Schedule.CheckWeekday
+// weekdayOK: a job limited to weekday (nil = every day) may run at now.
+func weekdayOK(weekday *int, now time.Time) bool {
+	return weekday == nil || int(now.Weekday()) == *weekday
 }
 
 // Mirror applies retention to the hot repo (only when retention.apply_to_hot is
@@ -878,7 +876,9 @@ func (s *Scheduler) missed(job string) {
 	now := time.Now()
 	msg := "did not run: waited since " + since.Format("15:04") + " for " + running + " to finish"
 	targets := []string{""}
-	if job != "verify" && len(s.cfg.Load().Offsite) > 0 {
+	if job == "verify" {
+		targets = append([]string{HotKey}, s.cfg.Load().OffsiteIDs()...)
+	} else if len(s.cfg.Load().Offsite) > 0 {
 		targets = s.cfg.Load().OffsiteIDs()
 	}
 	for _, t := range targets {

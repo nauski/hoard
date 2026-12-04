@@ -57,6 +57,7 @@
     "check": "04:00",
     "check_weekday": 0,
     "verify": "05:00",
+    "verify_weekday": 0,
     "stale_after": "26h",
     "stale_after_hosts": { "hourly-vm": "3h" }
   },

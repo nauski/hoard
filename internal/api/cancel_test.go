@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/nauski/hoard/internal/config"
 	"github.com/nauski/hoard/internal/scheduler"
@@ -51,4 +52,24 @@ func TestStatusServerJobAbsentWhenIdle(t *testing.T) {
 	if status.ServerJob != nil {
 		t.Fatalf("expected ServerJob nil, got %+v", status.ServerJob)
 	}
+}
+
+func TestVerifyActionStartsTheTestRestore(t *testing.T) {
+	cfg := config.NewStore(&config.Config{Hot: config.Repo{Repository: "/h"}}, "")
+	st, _ := state.Load("")
+	bin := "/nonexistent/restic" // the run fails at once; it is the start that counts
+	srv := New(cfg, bin, scheduler.New(cfg, bin, st, testLogger()), st, testLogger(), nil)
+
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/actions/verify", nil))
+	if w.Code != http.StatusAccepted || !bytes.Contains(w.Body.Bytes(), []byte(`"job":"verify"`)) {
+		t.Fatalf("start: %d %s", w.Code, w.Body)
+	}
+	for i := 0; i < 100; i++ {
+		if _, ok := st.Snapshot().LastByJob["verify@hot"]; ok {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("no test restore result was recorded")
 }

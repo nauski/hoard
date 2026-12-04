@@ -527,15 +527,29 @@ type RestoreHooks struct {
 // re-reads restored files and checks their content against the repo. Cancel
 // via ctx.
 func (c *Client) Restore(ctx context.Context, snapID, subpath, target, overwrite string, verify bool, hooks RestoreHooks) (res *RestoreResult, out string, err error) {
+	var includes []string
+	if subpath != "" {
+		includes = []string{subpath}
+	}
 	err = c.withLock(ctx, func() error {
-		res, out, err = c.restore1(ctx, snapID, subpath, target, overwrite, verify, hooks)
+		res, out, err = c.restore1(ctx, snapID, includes, target, overwrite, verify, hooks)
 		return err
 	})
 	return res, out, err
 }
 
+// RestoreFiles restores exactly the files paths (absolute, clean, taken
+// literally) of snapID into target, re-reading them to check their content
+// against the repository.
+func (c *Client) RestoreFiles(ctx context.Context, snapID string, paths []string, target string) error {
+	return c.withLock(ctx, func() error {
+		_, _, err := c.restore1(ctx, snapID, paths, target, "always", true, RestoreHooks{})
+		return err
+	})
+}
+
 // restore1 is one attempt of Restore.
-func (c *Client) restore1(ctx context.Context, snapID, subpath, target, overwrite string, verify bool, hooks RestoreHooks) (*RestoreResult, string, error) {
+func (c *Client) restore1(ctx context.Context, snapID string, includes []string, target, overwrite string, verify bool, hooks RestoreHooks) (*RestoreResult, string, error) {
 	if target == "" {
 		return nil, "", fmt.Errorf("no restore target")
 	}
@@ -545,10 +559,10 @@ func (c *Client) restore1(ctx context.Context, snapID, subpath, target, overwrit
 	// restic restore needs --verbose=2 (unlike backup, where a single
 	// --verbose suffices) to emit per-file verbose_status events.
 	args := []string{"restore", snapID, "--target", target, "--overwrite", overwrite, "--json", "--verbose=2"}
-	if subpath != "" {
-		lit, err := ExcludeLiteral(subpath) // same matcher: taken literally
+	for _, p := range includes {
+		lit, err := ExcludeLiteral(p) // same matcher: taken literally
 		if err != nil {
-			return nil, "", fmt.Errorf("restore %q: %w", subpath, err)
+			return nil, "", fmt.Errorf("restore %q: %w", p, err)
 		}
 		args = append(args, "--include", lit)
 	}

@@ -91,6 +91,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/history", s.handleHistory)
 	mux.HandleFunc("POST /api/actions/mirror", s.action("mirror"))
 	mux.HandleFunc("POST /api/actions/check", s.action("check"))
+	mux.HandleFunc("POST /api/actions/verify", s.action("verify"))
 	mux.HandleFunc("POST /api/actions/server-backup", s.handleServerBackupNow)
 	// Folder picker over the server's own filesystem, inside HOARD_SOURCE_ROOT.
 	// Behind requireAdmin like every dashboard route.
@@ -136,8 +137,10 @@ type statusResponse struct {
 	Offsite    []offsiteStatus            `json:"offsite"`
 	HotRepo    string                     `json:"hot_repo"`
 	LastVerify *state.VerifyResult        `json:"last_verify,omitempty"`
-	Outcomes   map[string]state.Outcome   `json:"outcomes"`
-	ServerJob  *scheduler.ServerJobView   `json:"server_job,omitempty"`
+	// TestRestore is the last test restore per storage and source.
+	TestRestore []state.VerifyItem       `json:"test_restore"`
+	Outcomes    map[string]state.Outcome `json:"outcomes"`
+	ServerJob   *scheduler.ServerJobView `json:"server_job,omitempty"`
 	// Waiting are the jobs waiting for the job lock; Next is the
 	// next scheduled server job (nil when nothing is scheduled).
 	Waiting []scheduler.Waiting `json:"waiting"`
@@ -236,18 +239,19 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		stores = append(stores, offsiteStatus{o.ID, o.Label, redact(o.Repository), o.Default})
 	}
 	writeJSON(w, http.StatusOK, statusResponse{
-		Version:    version.Version,
-		Now:        now,
-		Running:    s.sched.Running(),
-		Clients:    view,
-		Jobs:       legacyJobs(snap.LastByJob, cfg),
-		Offsite:    stores,
-		HotRepo:    s.cfg.Load().Hot.Repository,
-		LastVerify: snap.LastVerify,
-		Outcomes:   snap.ClientOutcomes,
-		ServerJob:  s.sched.ServerJob(),
-		Waiting:    s.sched.Waiting(),
-		Next:       scheduler.NextJob(cfg, now),
+		Version:     version.Version,
+		Now:         now,
+		Running:     s.sched.Running(),
+		Clients:     view,
+		Jobs:        legacyJobs(snap.LastByJob, cfg),
+		Offsite:     stores,
+		HotRepo:     s.cfg.Load().Hot.Repository,
+		LastVerify:  snap.LastVerify,
+		TestRestore: append([]state.VerifyItem{}, snap.VerifyItems...),
+		Outcomes:    snap.ClientOutcomes,
+		ServerJob:   s.sched.ServerJob(),
+		Waiting:     s.sched.Waiting(),
+		Next:        scheduler.NextJob(cfg, now),
 
 		AuthEnabled:  s.cfg.Load().DashboardPassword != "",
 		PrivateRepos: s.cfg.Load().PrivateRepos,
@@ -313,6 +317,8 @@ func (s *Server) action(job string) http.HandlerFunc {
 				s.sched.Mirror(ctx)
 			case "check":
 				s.sched.Check(ctx)
+			case "verify":
+				s.sched.Verify(ctx)
 			}
 		}()
 		writeJSON(w, http.StatusAccepted, map[string]string{"status": "started", "job": job})
