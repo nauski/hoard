@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nauski/hoard/internal/config"
+	"github.com/nauski/hoard/internal/restic"
 	"github.com/nauski/hoard/internal/state"
 )
 
@@ -195,5 +196,28 @@ func TestVerifyChangedOriginalIsNotAFailure(t *testing.T) {
 	box := s.store.Snapshot().LastByJob["verify@box"]
 	if !box.OK || strings.Contains(box.Message, "matched") {
 		t.Fatalf("verify@box = %+v, want OK without a match", box)
+	}
+}
+
+func TestReservoirStaysBounded(t *testing.T) {
+	var r reservoir
+	for i := 0; i < 10*verifyPool; i++ {
+		r.add(restic.LsEntry{Path: fmt.Sprintf("/d/f%d", i), Size: uint64(i%1000 + 1)})
+	}
+	r.add(restic.LsEntry{Path: "/d/empty"})
+	r.add(restic.LsEntry{Path: "/d/huge", Size: verifyMaxFileBytes + 1})
+	if len(r.files) != verifyPool || r.seen != 10*verifyPool {
+		t.Fatalf("kept %d of %d seen, want %d of %d", len(r.files), r.seen, verifyPool, 10*verifyPool)
+	}
+	late := 0
+	for _, f := range r.files {
+		var n int
+		fmt.Sscanf(f.Path, "/d/f%d", &n)
+		if n >= verifyPool {
+			late++
+		}
+	}
+	if late < verifyPool/2 { // uniform: ~90% should come after the first pool
+		t.Fatalf("only %d of %d kept files came after the first %d", late, verifyPool, verifyPool)
 	}
 }

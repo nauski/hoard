@@ -914,14 +914,29 @@ func (c *Client) Ls(ctx context.Context, snapID, dir string) ([]LsEntry, error) 
 }
 
 // ListFiles returns every regular file in snapshot snapID (recursive), with
-// path + size. Used by the restore-verification sampler. Uses --no-lock.
+// path + size. Fine for small snapshots; a large one belongs to EachFile.
 func (c *Client) ListFiles(ctx context.Context, snapID string) ([]LsEntry, error) {
-	out, err := c.run(ctx, "ls", snapID, "--json", "--no-lock")
-	if err != nil {
-		return nil, err
-	}
 	var files []LsEntry
-	sc := bufio.NewScanner(bytes.NewReader(out))
+	err := c.EachFile(ctx, snapID, func(f LsEntry) { files = append(files, f) })
+	return files, err
+}
+
+// EachFile calls fn for every regular file in snapshot snapID (recursive) as
+// restic lists it, so a snapshot of millions of files is never held in memory
+// (holding it once took hoardd to 36 GB). Uses --no-lock.
+func (c *Client) EachFile(ctx context.Context, snapID string, fn func(LsEntry)) error {
+	cmd := exec.CommandContext(ctx, c.bin, append(c.globalArgs(), "ls", snapID, "--json", "--no-lock")...)
+	cmd.Env = append(cmd.Environ(), c.env()...)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	var errb bytes.Buffer
+	cmd.Stderr = &errb
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 0, 1024*1024), 8*1024*1024)
 	for sc.Scan() {
 		var n struct {
@@ -935,9 +950,16 @@ func (c *Client) ListFiles(ctx context.Context, snapID string) ([]LsEntry, error
 		if json.Unmarshal(sc.Bytes(), &n) != nil || n.MessageType != "node" || n.Type != "file" {
 			continue
 		}
-		files = append(files, LsEntry{Name: n.Name, Path: n.Path, Type: n.Type, Size: n.Size, MTime: n.MTime})
+		fn(LsEntry{Name: n.Name, Path: n.Path, Type: n.Type, Size: n.Size, MTime: n.MTime})
 	}
-	return files, nil
+	scanErr := sc.Err()
+	if scanErr != nil {
+		_ = cmd.Process.Kill() // stop restic writing into a pipe nobody reads
+	}
+	if err := cmd.Wait(); err != nil {
+		return fmt.Errorf("restic ls: %w: %s", err, strings.TrimSpace(errb.String()))
+	}
+	return scanErr
 }
 
 // Dump streams the contents of a single file (filePath) from snapshot snapID to

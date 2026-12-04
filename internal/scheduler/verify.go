@@ -216,12 +216,12 @@ func (s *Scheduler) testSource(ctx context.Context, src testSrc, dir string) sta
 		return it
 	}
 	it.Version = src.sn.ShortID
-	all, err := src.repo.ListFiles(ctx, src.sn.ID)
-	if err != nil {
+	var res reservoir
+	if err := src.repo.EachFile(ctx, src.sn.ID, res.add); err != nil {
 		it.Error = "its files could not be listed: " + redactURLCredentials(err.Error())
 		return it
 	}
-	pick := sampleFiles(all, rand.Shuffle)
+	pick := sampleFiles(res.files, rand.Shuffle)
 	if len(pick) == 0 {
 		it.OK, it.Note = true, "no file to test"
 		return it
@@ -269,6 +269,30 @@ func (s *Scheduler) testSource(ctx context.Context, src testSrc, dir string) sta
 	sort.Strings(problems)
 	it.OK, it.Error = len(problems) == 0, strings.Join(problems, "; ")
 	return it
+}
+
+// reservoir keeps a uniform random sample of at most verifyPool of the files
+// sampleFiles could pick, so a snapshot of millions of files costs a few
+// hundred KB instead of tens of GB. Over that many, the size thirds of the
+// sample are a close enough picture of the snapshot's.
+type reservoir struct {
+	files []restic.LsEntry
+	seen  int
+}
+
+const verifyPool = 3000
+
+func (r *reservoir) add(f restic.LsEntry) {
+	if _, err := restic.ExcludeLiteral(f.Path); err != nil || f.Size == 0 || f.Size > verifyMaxFileBytes {
+		return
+	}
+	f.Name, f.Type = "", "" // only Path and Size are used
+	r.seen++
+	if len(r.files) < verifyPool {
+		r.files = append(r.files, f)
+	} else if i := rand.Intn(r.seen); i < verifyPool {
+		r.files[i] = f
+	}
 }
 
 // sampleFiles picks up to verifyMaxFiles regular files spread over sizes:
