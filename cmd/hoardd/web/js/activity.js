@@ -100,7 +100,7 @@
       case "mirror": return "Copying the machines' new backups from this server to " + (target || "offsite storage") + ".";
       case "check": return "Reading back part of " + (target || "the offsite storage") + " to make sure nothing is damaged.";
       case "prune": case "prune-hot": return "Removing backups the keep rules no longer need.";
-      case "verify": return "Restoring one file from a backup to prove it comes back.";
+      case "verify": return "Restoring sampled files from every storage and comparing them with the originals.";
       case "restore": return "Restoring the files you asked for.";
       case "purge": case "delete-version": return "Deleting what you asked to delete.";
     }

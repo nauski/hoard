@@ -26,6 +26,7 @@
     apply_to_hot: $("#kHot").checked, hosts: cfg.retention.hosts || {} } });
   const scheduleBody = cfg => ({ schedule: { mirror: $("#scMirror").value.trim(), check: $("#scCheck").value.trim(),
     check_weekday: $("#scWeekday").value === "" ? null : Number($("#scWeekday").value), verify: $("#scVerify").value.trim(),
+    verify_weekday: $("#scVerifyWeekday").value === "" ? null : Number($("#scVerifyWeekday").value),
     stale_after: $("#scStale").value.trim(), stale_after_hosts: cfg.schedule.stale_after_hosts || {} } });
   function alertsBody() {
     const percent = n("anPercent"), hosts = {};
@@ -291,13 +292,15 @@
       <span class="hint">${odd ? html`<span class="wait">This time is not in HH:MM form, so it never runs. Enter it as HH:MM.</span> ` : ""}${hint}</span></div>`;
   }
   function scheduleForm(cfg) {
-    const s = cfg.schedule || {}, wd = s.check_weekday;
+    const s = cfg.schedule || {}, wd = s.check_weekday, vd = s.verify_weekday;
     return html`<div class="card"><div class="form"><div class="fields">
         ${timeField("scMirror", "Copy offsite at", s.mirror, "Machines go offsite at this time. Empty = never.")}
         ${timeField("scCheck", "Integrity check at", s.check, "Reads the offsite storages to prove they are intact. Empty = never.")}
         <label class="field">Integrity check on<select id="scWeekday" data-change="night"><option value=""${wd === null || wd === undefined ? raw(" selected") : ""}>every day</option>
           ${DAYS.map((d, i) => html`<option value="${i}"${wd === i ? raw(" selected") : ""}>${d}</option>`)}</select></label>
-        ${timeField("scVerify", "Test restore at", s.verify, "Restores one sampled file and checks that it comes back. Empty = off.")}
+        ${timeField("scVerify", "Test restore at", s.verify, "Restores sampled files from every storage and compares them with the originals. Empty = off.")}
+        <label class="field">Test restore on<select id="scVerifyWeekday" data-change="night"><option value=""${vd === null || vd === undefined ? raw(" selected") : ""}>every day</option>
+          ${DAYS.map((d, i) => html`<option value="${i}"${vd === i ? raw(" selected") : ""}>${d}</option>`)}</select></label>
         <label class="field">Overdue after<input id="scStale" value="${shortDur(s.stale_after)}" placeholder="26h"><span class="hint">A machine or folder set without a newer backup is marked overdue and, when "Alert when a backup is overdue" is on, alerted once. For example 26h. Leaving it empty turns the overdue warning off for every machine and folder set without its own limit (below).</span></label></div>
       <p class="hint">Times are the server's local time and must be written HH:MM; the server runs nothing at any other form.</p>
       <div><div class="cap">The night, in time order</div><div id="sNight"></div></div>
@@ -314,7 +317,8 @@
     add("scMirror", "Machines go offsite");
     const wd = val("scWeekday");
     add("scCheck", "Integrity check, " + (wd === "" ? "every day" : "on " + DAYS[Number(wd)] + "s only"));
-    add("scVerify", "Test restore");
+    const vd = val("scVerifyWeekday");
+    add("scVerify", "Test restore, " + (vd === "" ? "every day" : "on " + DAYS[Number(vd)] + "s only"));
     (cfg.server_folders || []).forEach(f => {
       if (!f.schedule) return;
       if (isHHMM(f.schedule)) ev.push({ t: f.schedule, text: f.name + " (folder set) goes offsite", href: link("folders", f.name) });

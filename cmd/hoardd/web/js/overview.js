@@ -118,6 +118,6 @@
     return html`${tile(n.ran + " of " + n.total, "sources backed up", "#/machines")}
       ${tile(sent, sentLbl, "#/activity")}
       ${n.failed === null ? tile("—", "failed jobs: " + noHist, "#/activity") : tile(String(n.failed), n.failed === 1 ? "failed job" : "failed jobs", "#/activity")}
-      ${tile(t ? day1(t.time) : "—", t ? (t.ok ? (t.file ? "last test restore, passed" : "last test restore, skipped: nothing to test yet") : "last test restore, failed") : "no test restore has run yet", "#/activity")}`;
+      ${tile(t ? day1(t.time) : "—", t ? (t.ok ? "last test restore: " + (t.summary || "passed") : "last test restore failed" + (t.err ? ": " + t.err : "")) : "no test restore has run yet", "#/storage")}`;
   }
 })();
